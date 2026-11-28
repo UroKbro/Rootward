@@ -30,17 +30,23 @@ var _blip: AudioStreamPlayer
 var _t := 0.0
 
 
-func setup(player: Node3D, open_cells: Array[Vector2i], cell_size: float) -> void:
+## start_cells: the floor's shard cells (first placement); empty = SHARD_COUNT random cells.
+## Respawned shards land on random open cells.
+func setup(player: Node3D, open_cells: Array[Vector2i], cell_size: float, start_cells: Array[Vector2i] = [], rng_seed := 1337) -> void:
 	_player = player
 	_cells = open_cells
 	_cell = cell_size
-	_rng.seed = 1337 # later: seeded from the folder hash, so a folder always plays the same
-	for i in SHARD_COUNT:
+	_rng.seed = rng_seed
+	var count := start_cells.size() if not start_cells.is_empty() else SHARD_COUNT
+	for i in count:
 		var color: Color = NeonPalette.LOOT[i % NeonPalette.LOOT.size()]
 		var spr := NeonPalette.pixel_sprite(color, 0.05, "shard")
 		add_child(spr)
 		var entry := {"node": spr, "color": color, "phase": _rng.randf() * TAU, "alive": true, "respawn": 0.0}
-		_place(entry)
+		if start_cells.is_empty():
+			_place(entry)
+		else:
+			_place_at(entry, start_cells[i])
 		_shards.append(entry)
 	_blip = AudioStreamPlayer.new()
 	_blip.stream = _make_blip()
@@ -53,7 +59,10 @@ func combo_ratio() -> float:
 
 
 func _place(entry: Dictionary) -> void:
-	var c: Vector2i = _cells[_rng.randi_range(0, _cells.size() - 1)]
+	_place_at(entry, _cells[_rng.randi_range(0, _cells.size() - 1)])
+
+
+func _place_at(entry: Dictionary, c: Vector2i) -> void:
 	var jitter := Vector2(_rng.randf_range(-0.8, 0.8), _rng.randf_range(-0.8, 0.8))
 	entry["base"] = Vector3((c.x + 0.5) * _cell + jitter.x, 1.0, (c.y + 0.5) * _cell + jitter.y)
 	var node: Node3D = entry["node"]

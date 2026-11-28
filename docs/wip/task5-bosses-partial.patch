@@ -1,0 +1,1331 @@
+diff --git a/scripts/boss.gd b/scripts/boss.gd
+new file mode 100644
+index 0000000..d357700
+--- /dev/null
++++ b/scripts/boss.gd
+@@ -0,0 +1,454 @@
++extends Node3D
++## A floor boss (every 3rd floor and the root floor), built from mobgen.boss_for_dir:
++## a chunky low-poly construct of 4-7 toon primitives (core + orbiting plates + eye boxes) picked
++## by parts_seed, colored by family, slowly rotating. It is rasterized like the rest of the 3D
++## layer, so the raycast depth already occludes it.
++##
++## States: "intro" (2 s, invulnerable, pops in) -> "fight" -> "dead".
++## 3 phases at 100/66/33% HP (scripts/world/boss_patterns.gd), each faster. Patterns:
++## radial (rings of bolts), spiral (rotating stream), charge (0.8 s pink pixel warning line, then a
++## dash across the arena), summon (3 roster minions). The primary pattern is boss_for_dir's
++## `pattern`; each phase adds the next one.
++
++const NeonPalette := preload("res://scripts/palette.gd")
++const P := preload("res://scripts/world/boss_patterns.gd")
++const MobGen := preload("res://scripts/world/mobgen.gd")
++
++signal phase_changed(phase: int)
++signal defeated(pos: Vector3, color: Color)
++
++## Parts are modelled ~2.9 m tall and scaled up by BODY_SCALE: ~5.4 m, about 3x the player.
++## Boss floors use 6 m walls (game_world BOSS_WALL_H) so it fits under the raycast ceiling.
++const BODY_SCALE := 1.85
++const HEIGHT := 2.9 * BODY_SCALE
++const RADIUS := 2.4
++const CORE_Y := 1.5 * BODY_SCALE
++const PART_CORE_Y := 1.5
++const INTRO_TIME := 2.0
++const BOLT_Y := 1.0 ## player center height: bolts fly level with the player
++const BOLT_SPEED := 8.0
++const BOLT_DAMAGE := 12
++const CONTACT_DAMAGE := 18
++const CHARGE_DAMAGE := 28
++const CHARGE_SPEED := 15.0
++const TELEGRAPH_TIME := 0.8
++const SPIRAL_TIME := 2.4
++const SPIRAL_EVERY := 0.16
++const SUMMON_COUNT := 3
++const MAX_MINIONS := 9
++
++var spec: Dictionary
++var boss_name := "WARDEN"
++var title := ""
++var color := NeonPalette.YELLOW
++var pattern := "radial"
++var max_hp := 20
++var hp := 20
++var phase := 0
++var state := "intro"
++var active := true
++var intro_left := INTRO_TIME
++
++var _player: Node3D
++var _projectiles: Node3D
++var _enemies: Node3D
++var _arena := Rect2() ## world XZ rect
++var _dir_node: Dictionary
++var _seed := 0
++var _rng := RandomNumberGenerator.new()
++var _t := 0.0
++var _visual: Node3D
++var _key: OmniLight3D ## key light between boss and player so the side you face reads in toon two-tone
++var _plates: Node3D
++var _parts: Array[MeshInstance3D] = []
++var _base_colors: Array[Color] = []
++var _flash := 0.0
++var _cool := 1.2
++var _pattern_i := 0
++var _current := "" ## running attack ("" = idle)
++var _attack_t := 0.0
++var _volley_t := 0.0
++var _spiral_angle := 0.0
++var _second_ring := false
++var _charge := {} ## {end: Vector2, dir: Vector2, length: float, done: float, hit: bool}
++var _telegraph: Array[Sprite3D] = []
++var _summons := 0
++
++
++func setup(boss_spec: Dictionary, info: Dictionary, player: Node3D, projectiles: Node3D, enemies: Node3D,
++		arena_world: Rect2, dir_node: Dictionary, seed: int) -> void:
++	spec = boss_spec
++	boss_name = info.get("name", "WARDEN")
++	title = info.get("title", "")
++	color = boss_spec.get("color", NeonPalette.YELLOW)
++	pattern = boss_spec.get("pattern", "radial")
++	max_hp = P.effective_hp(int(boss_spec.get("hp", 400)))
++	hp = max_hp
++	_player = player
++	_projectiles = projectiles
++	_enemies = enemies
++	_arena = arena_world
++	_dir_node = dir_node
++	_seed = seed
++	_rng.seed = hash([seed, "boss"])
++	_spiral_angle = _rng.randf() * TAU
++	_build(int(boss_spec.get("parts_seed", 1)))
++	_visual.scale = Vector3.ONE * 0.01
++	_place_key_light()
++
++
++func hp_ratio() -> float:
++	return float(hp) / float(max_hp)
++
++
++func intro_ratio() -> float:
++	return clampf(1.0 - intro_left / INTRO_TIME, 0.0, 1.0)
++
++
++func is_alive() -> bool:
++	return state != "dead"
++
++
++func center() -> Vector3:
++	return global_position + Vector3(0, CORE_Y, 0)
++
++
++## Hitscan distance to the boss body, or -1. Shots are blocked even while invulnerable.
++func ray_t(origin: Vector3, dir: Vector3) -> float:
++	if state == "dead":
++		return -1.0
++	return P.ray_cylinder(origin, dir, global_position, RADIUS, 0.0, HEIGHT)
++
++
++## Returns true if the hit did damage (false while invulnerable or dead).
++func apply_damage(amount: int) -> bool:
++	if state != "fight" or amount <= 0:
++		return false
++	hp = maxi(0, hp - amount)
++	_flash = 0.07
++	var np := P.phase_for(hp_ratio())
++	if np > phase and hp > 0:
++		phase = np
++		phase_changed.emit(phase)
++	if hp <= 0:
++		_die()
++	return true
++
++
++# ---------------------------------------------------------------- construction
++
++static func _toon(c: Color) -> StandardMaterial3D:
++	var m := StandardMaterial3D.new()
++	m.albedo_color = c
++	m.diffuse_mode = BaseMaterial3D.DIFFUSE_TOON
++	m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
++	m.roughness = 1.0
++	m.metallic = 0.0
++	return m
++
++
++func _add_part(parent: Node3D, mesh: Mesh, pos: Vector3, c: Color) -> MeshInstance3D:
++	var mi := MeshInstance3D.new()
++	mi.mesh = mesh
++	mi.material_override = _toon(c)
++	mi.position = pos
++	parent.add_child(mi)
++	_parts.append(mi)
++	_base_colors.append(c)
++	return mi
++
++
++## core (1) + orbiting plates (2-4) + eye boxes (1-2) = 4-7 primitives.
++func _build(parts_seed: int) -> void:
++	var rng := RandomNumberGenerator.new()
++	rng.seed = parts_seed
++	_visual = Node3D.new()
++	add_child(_visual)
++	var dark := Color("#4b1d7a")
++	var accents := [NeonPalette.CREAM, Color("#2a0f45"), NeonPalette.CYAN, NeonPalette.HOT_PINK, NeonPalette.ORANGE]
++	accents.erase(color)
++	var accent: Color = accents[rng.randi() % accents.size()]
++
++	var core: Mesh
++	match rng.randi() % 4:
++		0:
++			var bm := BoxMesh.new()
++			bm.size = Vector3(1.9, 1.9, 1.9)
++			core = bm
++		1:
++			var pm := PrismMesh.new()
++			pm.size = Vector3(2.2, 2.4, 2.0)
++			core = pm
++		2:
++			var cm := CylinderMesh.new()
++			cm.top_radius = 0.8
++			cm.bottom_radius = 1.15
++			cm.height = 2.2
++			cm.radial_segments = 6
++			cm.rings = 1
++			core = cm
++		_:
++			var sm := SphereMesh.new()
++			sm.radius = 1.1
++			sm.height = 2.2
++			sm.radial_segments = 6
++			sm.rings = 3
++			core = sm
++	var core_mi := _add_part(_visual, core, Vector3(0, PART_CORE_Y, 0), color)
++	core_mi.rotation.y = rng.randf() * TAU
++
++	_plates = Node3D.new()
++	_plates.position.y = PART_CORE_Y
++	_visual.add_child(_plates)
++	var n_plates := rng.randi_range(2, 4)
++	var tilt := rng.randf_range(-0.35, 0.35)
++	for i in n_plates:
++		var bm := BoxMesh.new()
++		bm.size = Vector3(rng.randf_range(0.7, 1.1), rng.randf_range(0.9, 1.5), 0.22)
++		var a := TAU * i / n_plates
++		var r := 1.45
++		var mi := _add_part(_plates, bm, Vector3(cos(a) * r, rng.randf_range(-0.5, 0.5), sin(a) * r),
++			accent if i % 2 == 0 else dark)
++		mi.rotation = Vector3(tilt, -a + PI * 0.5, 0)
++
++	_key = OmniLight3D.new()
++	_key.light_color = Color.WHITE
++	_key.light_energy = 1.6
++	_key.omni_range = 12.0
++	_key.shadow_enabled = false
++	add_child(_key)
++
++	var n_eyes := rng.randi_range(1, 2)
++	var eye_col := NeonPalette.CREAM if color != NeonPalette.CREAM else NeonPalette.HOT_PINK
++	for i in n_eyes:
++		var bm := BoxMesh.new()
++		bm.size = Vector3(0.62 if n_eyes == 1 else 0.38, 0.3, 0.3)
++		var x := 0.0 if n_eyes == 1 else (-0.38 if i == 0 else 0.38)
++		_add_part(_visual, bm, Vector3(x, PART_CORE_Y + 0.35, -1.0), eye_col)
++
++
++func _place_key_light() -> void:
++	if _player == null:
++		return
++	var to := _player.global_position - global_position
++	to.y = 0.0
++	to = to.normalized() if to.length() > 0.01 else Vector3.FORWARD
++	_key.global_position = center() + to * (RADIUS + 3.0) + Vector3(0, 1.5, 0)
++
++
++func part_count() -> int:
++	return _parts.size()
++
++
++# ---------------------------------------------------------------- runtime
++
++func _process(delta: float) -> void:
++	if state == "dead":
++		return
++	var spd := P.phase_speed(phase)
++	_t += delta
++	_visual.rotation.y += delta * 0.35 * spd
++	_plates.rotation.y -= delta * 0.9 * spd
++	_visual.position.y = sin(_t * 1.6 * spd) * 0.08
++	_place_key_light()
++	if _flash > 0.0:
++		_flash -= delta
++	for i in _parts.size():
++		(_parts[i].material_override as StandardMaterial3D).albedo_color = Color.WHITE if _flash > 0.0 else _base_colors[i]
++	if _current == "charge" and _attack_t < TELEGRAPH_TIME:
++		var blink := _attack_t > TELEGRAPH_TIME - 0.3 and int(_attack_t * 20.0) % 2 == 0
++		for s in _telegraph:
++			s.visible = not blink
++
++
++func _physics_process(delta: float) -> void:
++	if not active or _player == null or state == "dead":
++		return
++	if state == "intro":
++		intro_left -= delta
++		var k := clampf((INTRO_TIME - intro_left) / 0.6, 0.0, 1.0)
++		_visual.scale = Vector3.ONE * BODY_SCALE * maxf(0.01, ease(k, 0.4) * (1.0 + 0.15 * sin(k * PI)))
++		if intro_left <= 0.0:
++			_visual.scale = Vector3.ONE * BODY_SCALE
++			state = "fight"
++		return
++	_contact_damage()
++	if _current == "":
++		_cool -= delta
++		if _cool <= 0.0:
++			var list := P.patterns_for_phase(pattern, phase)
++			_start_attack(list[_pattern_i % list.size()])
++			_pattern_i += 1
++		return
++	_attack_t += delta
++	match _current:
++		"radial":
++			if _second_ring and _attack_t >= 0.35:
++				_fire_ring(PI / P.radial_count(phase))
++				_second_ring = false
++			if not _second_ring:
++				_end_attack()
++		"spiral":
++			_volley_t -= delta
++			if _volley_t <= 0.0:
++				_volley_t = SPIRAL_EVERY
++				for d in P.spiral_dirs(_spiral_angle, P.spiral_arms(phase)):
++					_fire(d)
++				_spiral_angle = P.spiral_next(_spiral_angle, phase)
++			if _attack_t >= SPIRAL_TIME:
++				_end_attack()
++		"charge":
++			if _attack_t >= TELEGRAPH_TIME:
++				_clear_telegraph()
++				var step := CHARGE_SPEED * P.phase_speed(phase) * delta
++				var left: float = _charge["length"] - _charge["done"]
++				step = minf(step, left)
++				_charge["done"] = float(_charge["done"]) + step
++				var d: Vector2 = _charge["dir"]
++				global_position += Vector3(d.x, 0, d.y) * step
++				if not _charge["hit"] and _player_dist() < RADIUS + 0.7:
++					_charge["hit"] = true
++					_player.take_damage(CHARGE_DAMAGE)
++				if left - step <= 0.001:
++					_end_attack()
++		_:
++			_end_attack()
++
++
++func _start_attack(kind: String) -> void:
++	_current = kind
++	_attack_t = 0.0
++	match kind:
++		"radial":
++			_fire_ring(_rng.randf() * TAU)
++			_second_ring = phase >= 2
++		"spiral":
++			_volley_t = 0.0
++		"charge":
++			_begin_charge(_player.global_position)
++		"summon":
++			_summon()
++
++
++func _end_attack() -> void:
++	_current = ""
++	_cool = P.attack_cooldown(phase)
++
++
++func _fire(d: Vector2) -> void:
++	if _projectiles == null:
++		return
++	var dir := Vector3(d.x, 0, d.y)
++	var origin := Vector3(global_position.x, BOLT_Y, global_position.z) + dir * (RADIUS + 0.3)
++	_projectiles.fire(origin, dir, BOLT_SPEED * P.phase_speed(phase), BOLT_DAMAGE, color)
++
++
++func _fire_ring(offset: float, start_dist := 0.0) -> void:
++	for d in P.radial_dirs(P.radial_count(phase), offset):
++		if start_dist > 0.0 and _projectiles:
++			var dir := Vector3(d.x, 0, d.y)
++			var origin := Vector3(global_position.x, BOLT_Y, global_position.z) + dir * start_dist
++			_projectiles.fire(origin, dir, BOLT_SPEED, BOLT_DAMAGE, color)
++		else:
++			_fire(d)
++
++
++func _begin_charge(target: Vector3) -> void:
++	var from := Vector2(global_position.x, global_position.z)
++	_charge = P.charge_path(from, Vector2(target.x, target.z), _arena, RADIUS + 0.8)
++	_charge["done"] = 0.0
++	_charge["hit"] = false
++	_clear_telegraph()
++	for p in P.telegraph_points(from, _charge["end"], 1.0):
++		var s := NeonPalette.pixel_sprite(NeonPalette.HOT_PINK, 0.05, "shard")
++		get_parent().add_child(s)
++		s.global_position = Vector3(p.x, 0.25, p.y)
++		_telegraph.append(s)
++
++
++func _clear_telegraph() -> void:
++	for s in _telegraph:
++		s.queue_free()
++	_telegraph.clear()
++
++
++func _summon() -> void:
++	if _enemies == null or _enemies.enemies.size() >= MAX_MINIONS:
++		return
++	_summons += 1
++	var roster := MobGen.roster_for_dir(_dir_node, hash([_seed, "summon", _summons]), SUMMON_COUNT)
++	var dirs := P.radial_dirs(SUMMON_COUNT, _rng.randf() * TAU)
++	for i in roster.size():
++		var p := global_position + Vector3(dirs[i].x, 0, dirs[i].y) * (RADIUS + 1.4)
++		if not _arena.grow(-0.8).has_point(Vector2(p.x, p.z)):
++			p = global_position + Vector3(dirs[i].x, 0, dirs[i].y) * 0.5
++		p.y = 0.05
++		_enemies.spawn_minion(roster[i], p)
++		_enemies.puff(p + Vector3(0, 0.6, 0), color)
++
++
++func _player_dist() -> float:
++	var d := _player.global_position - global_position
++	return Vector2(d.x, d.z).length()
++
++
++func _contact_damage() -> void:
++	if _player_dist() < RADIUS + 0.45:
++		_player.take_damage(CONTACT_DAMAGE)
++
++
++func _die() -> void:
++	state = "dead"
++	_current = ""
++	_clear_telegraph()
++	_key.visible = false
++	var c := center()
++	_burst(c)
++	# The construct flies apart: every part shoots outward and shrinks.
++	for mi in _parts:
++		var out := mi.global_position - c
++		out.y = absf(out.y) + 0.6
++		out = out.normalized() if out.length() > 0.01 else Vector3.UP
++		var tw := mi.create_tween().set_parallel(true)
++		tw.tween_property(mi, "global_position", mi.global_position + out * 3.0, 0.7).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
++		tw.tween_property(mi, "scale", Vector3.ZERO, 0.7).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
++	defeated.emit(c, color)
++
++
++## Big pixel burst: three rings of palette pixel sprites flying out.
++func _burst(c: Vector3) -> void:
++	var cols := [color, NeonPalette.CREAM, NeonPalette.YELLOW, NeonPalette.HOT_PINK]
++	var n := int(40 * float(Graphics.get_value("particles"))) + 12
++	for i in n:
++		var s := NeonPalette.pixel_sprite(cols[i % cols.size()], 0.05 + 0.03 * (i % 3), "orb")
++		get_parent().add_child(s)
++		s.global_position = c
++		var dir := Vector3(_rng.randf_range(-1, 1), _rng.randf_range(-0.4, 1.0), _rng.randf_range(-1, 1)).normalized()
++		var tw := s.create_tween().set_parallel(true)
++		var dur := _rng.randf_range(0.6, 1.1)
++		tw.tween_property(s, "global_position", c + dir * _rng.randf_range(2.5, 6.0), dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
++		tw.tween_property(s, "scale", Vector3.ZERO, dur).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
++		tw.chain().tween_callback(s.queue_free)
++
++
++# ---------------------------------------------------------------- debug
++
++## Screenshot helper: intro card moment, construct fully popped in.
++func debug_intro_pose() -> void:
++	intro_left = INTRO_TIME * 0.4
++	_visual.scale = Vector3.ONE * BODY_SCALE
++
++
++## Screenshot helper: mid-fight pose at ~55% HP (phase 1, chip trail), a bolt ring already in the
++## air and a charge warning line toward the player.
++func debug_fight_pose() -> void:
++	state = "fight"
++	intro_left = 0.0
++	_visual.scale = Vector3.ONE * BODY_SCALE
++	hp = int(round(max_hp * 0.55))
++	phase = P.phase_for(hp_ratio())
++	_fire_ring(0.2, 3.2)
++	_fire_ring(0.2 + PI / P.radial_count(phase), 5.5)
++	_current = "charge"
++	_attack_t = 0.0
++	_begin_charge(_player.global_position)
+diff --git a/scripts/enemies.gd b/scripts/enemies.gd
+index c8cde88..2c986ff 100644
+--- a/scripts/enemies.gd
++++ b/scripts/enemies.gd
+@@ -281,6 +281,11 @@ func _spawn() -> void:
+ 		_make_mob(spec, pos, true)
+ 
+ 
++## Boss summons: an extra (non-quota) enemy from a roster spec at pos.
++func spawn_minion(spec: Dictionary, pos: Vector3) -> Node:
++	return _make_mob(spec, pos, false)
++
++
+ func _default_spec() -> Dictionary:
+ 	var f: Dictionary = MobGen.FAMILIES["glitch"]
+ 	return {"family": "glitch", "hp": f["hp"], "speed": f["speed"], "damage": f["damage"],
+diff --git a/scripts/game_state.gd b/scripts/game_state.gd
+index 40c281c..bcfd3af 100644
+--- a/scripts/game_state.gd
++++ b/scripts/game_state.gd
+@@ -38,6 +38,8 @@ var needs_scan := false
+ ## Command-line automation (parsed in _ready).
+ var autostart_path := ""
+ var shots_dir := ""
++## --floor=N: start the next new run at floor index N (automation, e.g. to reach a boss floor).
++var start_floor := 0
+ 
+ 
+ func _ready() -> void:
+@@ -46,6 +48,8 @@ func _ready() -> void:
+ 			autostart_path = a.substr("--autostart=".length())
+ 		elif a.begins_with("--shots="):
+ 			shots_dir = a.substr("--shots=".length())
++		elif a.begins_with("--floor="):
++			start_floor = maxi(0, int(a.substr("--floor=".length())))
+ 	load_recent()
+ 
+ 
+@@ -74,6 +78,13 @@ func begin_run(path: String, scanned_tree: Dictionary) -> void:
+ 	add_recent(path)
+ 
+ 
++## Consumes --floor=N once (the loading screen calls it after begin_run).
++func apply_start_floor() -> void:
++	if start_floor > 0 and not run_path.is_empty():
++		floor_index = clampi(start_floor, 0, run_path.size() - 1)
++	start_floor = 0
++
++
+ ## Same folder again, without rescanning.
+ func retry_run() -> void:
+ 	var b := bible
+@@ -167,6 +178,24 @@ func floor_name(i: int) -> String:
+ 	return ""
+ 
+ 
++## Boss name + title for floor i: from the bible's floors[i].boss entry if present, else
++## "<DIRNAME> WARDEN" / "KEEPER OF N FILES" (N = files in the folder's subtree).
++func boss_info(i: int) -> Dictionary:
++	var entry: Dictionary = {}
++	var fl: Array = bible.get("floors", [])
++	if i >= 0 and i < fl.size() and fl[i].get("boss") is Dictionary:
++		entry = fl[i]["boss"]
++	var dname := "ROOT"
++	var files := 0
++	if i >= 0 and i < run_path.size():
++		dname = display_name(run_path[i])
++		files = int(run_path[i].get("subtree_files", run_path[i].get("file_count", 0)))
++	return {
++		"name": String(entry.get("name", "%s WARDEN" % dname)).to_upper(),
++		"title": String(entry.get("title", "KEEPER OF %d FILES" % files)).to_upper(),
++	}
++
++
+ func floor_label() -> String:
+ 	return "FLOOR %d/%d  %s" % [floor_index + 1, run_length(), floor_name(floor_index)]
+ 
+diff --git a/scripts/game_world.gd b/scripts/game_world.gd
+index 853c464..675060a 100644
+--- a/scripts/game_world.gd
++++ b/scripts/game_world.gd
+@@ -6,6 +6,8 @@ const NeonPalette := preload("res://scripts/palette.gd")
+ ## - Rasterized layer: player body, shards, glitches, decorative orbs/crystals, the exit portal.
+ ## - One shared pixel + palette filter (shaders/pixel_palette.gdshader) styles everything.
+ ## - Exit portal unlocks at ceil(70%) of the floor's enemies killed; touching it goes up a floor.
++## - Boss floors (every 3rd + the root): entering the arena spawns the boss (scripts/boss.gd) with
++##   an intro card; the exit stays locked until the boss dies (the 70% rule does not apply).
+ ##
+ ## Screenshot mode: godot --path . -- --autostart=/abs/folder --shots=/abs/output/dir
+ 
+@@ -20,9 +22,12 @@ const MobGen := preload("res://scripts/world/mobgen.gd")
+ const EndScreen := preload("res://scripts/ui/end_screen.gd")
+ const UiKit := preload("res://scripts/ui/ui_kit.gd")
+ const GameState := preload("res://scripts/game_state.gd")
++const BossScript := preload("res://scripts/boss.gd")
+ 
+ const CELL := 3.0
+ const WALL_H := 3.0
++## Boss floors get a double-height hall so the ~3x-player-height boss fits under the ceiling.
++const BOSS_WALL_H := 6.0
+ const PORTAL_RADIUS := 1.5
+ const DIRS8 := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+ 	Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]
+@@ -58,6 +63,11 @@ var _tex_locked: Texture2D
+ var _tex_open: Texture2D
+ var unlocked := false
+ var kills_needed := 0
++var is_boss_floor := false
++var boss_arena := Rect2i()
++var boss: Node3D
++var boss_down := false
++var wall_h := WALL_H
+ 
+ var _rng := RandomNumberGenerator.new()
+ var _t := 0.0
+@@ -85,6 +95,10 @@ func _ready() -> void:
+ 	spawn_look = _best_view(floor_data["spawn"])
+ 	exit_pos = _cell_pos(floor_data["exit"], 0.0)
+ 	kills_needed = GameState.kills_needed(int(floor_data["enemy_count"]))
++	is_boss_floor = bool(floor_data.get("is_boss", false)) and floor_data.has("boss_arena")
++	if is_boss_floor:
++		boss_arena = floor_data["boss_arena"]
++		wall_h = BOSS_WALL_H
+ 	Graphics.set_era(float(Game.floor_index) / maxf(1.0, Game.run_length() - 1.0))
+ 
+ 	_build_environment()
+@@ -162,7 +176,8 @@ func _build_raycast_layer() -> void:
+ 	raycast_mat.set_shader_parameter("map_tex", tex)
+ 	raycast_mat.set_shader_parameter("map_size", map_size)
+ 	raycast_mat.set_shader_parameter("cell_size", CELL)
+-	raycast_mat.set_shader_parameter("wall_height", WALL_H)
++	raycast_mat.set_shader_parameter("wall_height", wall_h)
++	raycast_mat.set_shader_parameter("wall_tile_height", WALL_H)
+ 	raycast_mat.set_shader_parameter("theme", int(floor_data.get("theme", 0)))
+ 
+ 	var quad := QuadMesh.new()
+@@ -183,9 +198,9 @@ func _build_colliders() -> void:
+ 	body.name = "LevelCollision"
+ 	add_child(body)
+ 	var box_mesh := BoxMesh.new()
+-	box_mesh.size = Vector3(CELL, WALL_H, CELL)
++	box_mesh.size = Vector3(CELL, wall_h, CELL)
+ 	var shape := BoxShape3D.new()
+-	shape.size = Vector3(CELL, WALL_H, CELL)
++	shape.size = Vector3(CELL, wall_h, CELL)
+ 	for z in map.size():
+ 		for x in map[z].length():
+ 			if map[z][x] == ".":
+@@ -197,7 +212,7 @@ func _build_colliders() -> void:
+ 					break
+ 			if not exposed:
+ 				continue
+-			var center := Vector3((x + 0.5) * CELL, WALL_H * 0.5, (z + 0.5) * CELL)
++			var center := Vector3((x + 0.5) * CELL, wall_h * 0.5, (z + 0.5) * CELL)
+ 			var cs := CollisionShape3D.new()
+ 			cs.shape = shape
+ 			cs.position = center
+@@ -208,7 +223,7 @@ func _build_colliders() -> void:
+ 			caster.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+ 			add_child(caster)
+ 	var size := Vector3(map_size.x * CELL, 1.0, map_size.y * CELL)
+-	for y in [-0.5, WALL_H + 0.5]:
++	for y in [-0.5, wall_h + 0.5]:
+ 		var cs := CollisionShape3D.new()
+ 		var plane := BoxShape3D.new()
+ 		plane.size = size
+@@ -382,14 +397,77 @@ func _build_enemies() -> void:
+ 	player.damaged.connect(func(_a): _flash = 0.6)
+ 
+ 
+-## Hitscan: walls (level collision) stop the shot, then the nearest glitch along the ray takes it.
++## Hitscan: walls (level collision) stop the shot, then the nearest of boss / glitch along the ray takes it.
+ func _shoot(origin: Vector3, dir: Vector3) -> bool:
+ 	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * 80.0, 1, [player.get_rid()])
+ 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+ 	var wall_dist := 80.0
+ 	if hit:
+ 		wall_dist = origin.distance_to(hit.position)
+-	return enemies.shoot(origin, dir, wall_dist)
++	var boss_t := -1.0
++	if boss and is_instance_valid(boss):
++		boss_t = boss.ray_t(origin, dir)
++	if boss_t < 0.0 or boss_t > wall_dist:
++		return enemies.shoot(origin, dir, wall_dist)
++	# An enemy in front of the boss takes the shot; otherwise the boss does.
++	if enemies.shoot(origin, dir, boss_t):
++		return true
++	return boss.apply_damage(1)
++
++
++# ---------------------------------------------------------------- boss
++
++func _arena_world() -> Rect2:
++	return Rect2(Vector2(boss_arena.position) * CELL, Vector2(boss_arena.size) * CELL)
++
++
++func _arena_center_cell() -> Vector2i:
++	return boss_arena.position + boss_arena.size / 2
++
++
++func _player_in_arena() -> bool:
++	var p := player.global_position
++	return boss_arena.has_point(Vector2i(floori(p.x / CELL), floori(p.z / CELL)))
++
++
++func _start_boss() -> void:
++	var dir: Dictionary = Game.run_path[Game.floor_index]
++	var is_final := Game.floor_index == Game.run_path.size() - 1
++	var spec := MobGen.boss_for_dir(dir, hash([Game.run_seed, Game.floor_index, "boss"]), is_final)
++	var info := Game.boss_info(Game.floor_index)
++	boss = Node3D.new()
++	boss.set_script(BossScript)
++	boss.name = "Boss"
++	add_child(boss)
++	boss.global_position = _cell_pos(_arena_center_cell(), 0.0)
++	boss.setup(spec, info, player, projectiles, enemies, _arena_world(), dir,
++		hash([Game.run_seed, Game.floor_index, "bossfight"]))
++	boss.active = not _shots and not menu.visible
++	boss.phase_changed.connect(_on_boss_phase)
++	boss.defeated.connect(_on_boss_defeated)
++	hud.set_boss(boss)
++	hud.show_boss_intro(boss.boss_name, boss.title, boss.color, BossScript.INTRO_TIME)
++	_flash = 0.6
++	_update_objective()
++
++
++func _on_boss_phase(phase: int) -> void:
++	_flash = 0.8
++	hud.show_banner("OVERCLOCK %d" % (phase + 1), NeonPalette.HOT_PINK)
++
++
++func _on_boss_defeated(pos: Vector3, color: Color) -> void:
++	boss_down = true
++	shards.register(pos, color, 1000, "BOSS DOWN")
++	shards.drop_at(Vector3(pos.x, 0.0, pos.z), 6, 2.0)
++	_flash = 1.0
++	_unlock_portal()
++	_update_objective()
++	await get_tree().create_timer(1.4).timeout
++	if is_instance_valid(boss):
++		hud.set_boss(null)
++		boss.queue_free()
++		boss = null
+ 
+ 
+ func _build_ui() -> void:
+@@ -501,6 +579,14 @@ func _on_shard_collected(_pos: Vector3, _combo: int, _points: int, _color: Color
+ func _update_objective() -> void:
+ 	if hud == null:
+ 		return
++	if is_boss_floor:
++		if unlocked:
++			hud.set_objective("EXIT OPEN  FIND THE PORTAL", NeonPalette.MINT)
++		elif boss:
++			hud.set_objective("EXIT SEALED  DESTROY %s" % boss.boss_name, NeonPalette.HOT_PINK)
++		else:
++			hud.set_objective("EXIT SEALED  FIND THE BOSS ARENA", NeonPalette.HOT_PINK)
++		return
+ 	if not unlocked and enemies.quota_kills() >= kills_needed:
+ 		_unlock_portal()
+ 	if unlocked:
+@@ -530,6 +616,7 @@ func _enter_portal() -> void:
+ 	player.input_enabled = false
+ 	enemies.active = false
+ 	projectiles.active = false
++	_set_boss_active(false)
+ 	_save_run_score()
+ 	hud.show_banner("FLOOR CLEAR", NeonPalette.MINT)
+ 	_flash = 1.0
+@@ -547,6 +634,7 @@ func _on_player_died() -> void:
+ 	hud.show_banner("CORRUPTED", NeonPalette.HOT_PINK)
+ 	enemies.active = false
+ 	projectiles.active = false
++	_set_boss_active(false)
+ 	player.input_enabled = false
+ 	_save_run_score()
+ 	Game.end_run(false)
+@@ -588,14 +676,22 @@ func _toggle_menu() -> void:
+ 	player.input_enabled = not menu.visible
+ 	enemies.active = not menu.visible
+ 	projectiles.active = not menu.visible
++	_set_boss_active(not menu.visible)
+ 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if menu.visible else Input.MOUSE_MODE_CAPTURED
+ 	if menu.visible:
+ 		(menu.find_child("Resume", true, false) as Control).grab_focus()
+ 
+ 
++func _set_boss_active(on: bool) -> void:
++	if boss and is_instance_valid(boss):
++		boss.active = on
++
++
+ func _process(delta: float) -> void:
+ 	if player == null:
+ 		return
++	if is_boss_floor and boss == null and not boss_down and not _over and not _shots and _player_in_arena():
++		_start_boss()
+ 	if not _anim_paused:
+ 		_t += delta
+ 	_animate(_t)
+@@ -695,6 +791,18 @@ func _families_view() -> Array:
+ 	return [_cell_pos(best_c, 0.05), _cell_pos(best_c + best_d * 3, 0.9)]
+ 
+ 
++## Boss shots: a cell 3-4 steps from the arena center with a clear line to it: [pos, look].
++func _boss_view() -> Array:
++	var c := _arena_center_cell()
++	var look := _cell_pos(c, 1.6)
++	for k in [4, 3, 2]:
++		for d in DIRS8.slice(0, 4):
++			var cell: Vector2i = c + d * k
++			if boss_arena.has_point(cell) and _is_open(cell) and cell != floor_data["exit"]:
++				return [_cell_pos(cell, 0.05), look]
++	return [spawn_pos, look]
++
++
+ func _run_screenshots(_dir: String) -> void:
+ 	player.input_enabled = false
+ 	player.invuln = 99999.0
+@@ -716,8 +824,12 @@ func _run_screenshots(_dir: String) -> void:
+ 		["ui_kit", "Medium", 0, 1.0, spawn_pos, spawn_look],
+ 		["pause_menu", "Medium", 0, 1.0, spawn_pos, spawn_look],
+ 		["families", "Medium", 0, 1.0, spawn_pos, spawn_look],
+-		["end_screen", "Medium", 0, 1.0, spawn_pos, spawn_look],
+ 	]
++	if is_boss_floor:
++		var bv := _boss_view()
++		shots.append(["boss_intro", "Medium", 0, 1.0, bv[0], bv[1]])
++		shots.append(["boss_fight", "Medium", 0, 1.0, bv[0], bv[1]])
++	shots.append(["end_screen", "Medium", 0, 1.0, spawn_pos, spawn_look])
+ 	for s in shots:
+ 		Graphics.set_preset(s[1])
+ 		for i in s[2]:
+@@ -743,6 +855,18 @@ func _run_screenshots(_dir: String) -> void:
+ 			(menu.find_child("Resume", true, false) as Control).grab_focus()
+ 		if kit_demo.visible:
+ 			kit_demo.get_node("Box/btn_Options").grab_focus()
++		if s[0] == "boss_intro":
++			enemies.clear_all()
++			projectiles.clear_all()
++			# Earlier shots opened the portal; boss shots show the sealed state.
++			unlocked = false
++			_portal_sprite.texture = _tex_locked
++			_start_boss()
++			boss.debug_intro_pose()
++		if s[0] == "boss_fight":
++			hud.hide_boss_intro()
++			boss.debug_fight_pose()
++			hud.set_boss(boss, 0.85)
+ 		if s[0] == "end_screen":
+ 			_show_end_screen({"victory": false, "score": shards.score, "best_combo": shards.best_combo,
+ 				"floor_reached": Game.floor_index + 1, "floors_total": Game.run_length(),
+@@ -758,5 +882,25 @@ func _run_screenshots(_dir: String) -> void:
+ 		for i in (30 if s[0] == "third_person" else 8):
+ 			await get_tree().process_frame
+ 		await Game.save_shot(s[0] + ".png")
++		if s[0] == "boss_fight":
++			player.invuln = 0.0
++			boss.active = true
++			projectiles.active = true
++			enemies.active = true
++			var seen := {}
++			for i in 900:
++				await get_tree().physics_frame
++				seen[boss._current] = true
++				player.invuln = 0.0
++				player.health = 100.0
++			print("SMOKE patterns seen ", seen.keys(), " phase ", boss.phase, " hp ", boss.hp, "/", boss.max_hp, " bolts ", projectiles.live_count(), " enemies ", enemies.enemies.size())
++			var shots_fired := 0
++			while boss and is_instance_valid(boss) and boss.is_alive() and shots_fired < 500:
++				var o := player.camera.global_position
++				var hit: bool = _shoot(o, (boss.center() - o).normalized())
++				shots_fired += 1
++			print("SMOKE killed after ", shots_fired, " shots; unlocked ", unlocked, " score ", shards.score, " boss_down ", boss_down)
++			await get_tree().create_timer(1.6).timeout
++			print("SMOKE boss freed ", boss == null)
+ 	Graphics.set_preset("Medium")
+ 	get_tree().quit()
+diff --git a/scripts/hud.gd b/scripts/hud.gd
+index d729201..53c5f39 100644
+--- a/scripts/hud.gd
++++ b/scripts/hud.gd
+@@ -43,6 +43,10 @@ var _style := 0.0 # 0..~180, decays; drives the rank
+ var _rank_idx := 0
+ var _rank_punch := 0.0
+ var _time := 0.0
++var _boss: Node = null
++var _boss_ghost := 1.0
++var _boss_label: Label
++var _boss_card: Control
+ 
+ 
+ func setup(player: Node, shards: Node, enemies: Node) -> void:
+@@ -76,6 +80,10 @@ func setup(player: Node, shards: Node, enemies: Node) -> void:
+ 	add_child(_floor_label)
+ 	_objective = _make_label(16, NeonPalette.CREAM)
+ 	add_child(_objective)
++	_boss_label = _make_label(24, NeonPalette.CREAM)
++	_boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
++	_boss_label.visible = false
++	add_child(_boss_label)
+ 
+ 	_shards.scored.connect(_on_scored)
+ 	_shards.combo_dropped.connect(_on_combo_dropped)
+@@ -124,10 +132,65 @@ func show_banner(text: String, color: Color) -> void:
+ 	tw.tween_property(_banner, "modulate:a", 0.0, 0.6).set_delay(0.9)
+ 
+ 
++## Boss bar at the top center (null hides it). Reads boss.hp_ratio(), intro_ratio(), boss_name, color.
++func set_boss(boss: Node, ghost := 0.0) -> void:
++	_boss = boss
++	_boss_ghost = ghost
++	_boss_label.visible = boss != null
++	if boss:
++		_boss_label.text = boss.boss_name
++		_boss_label.add_theme_color_override("font_color", boss.color)
++
++
++## Intro card: a full-width pixel banner (UiKit panel) with the boss name and title, for `secs`.
++func show_boss_intro(boss_name: String, boss_title: String, color: Color, secs := 2.0) -> void:
++	if is_instance_valid(_boss_card):
++		_boss_card.queue_free()
++	var card := PanelContainer.new()
++	card.add_theme_stylebox_override("panel", UiKit.panel_style(color))
++	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
++	card.position = Vector2(-16, size.y * 0.26)
++	card.size = Vector2(size.x + 32, 0)
++	card.custom_minimum_size = Vector2(size.x + 32, 0)
++	var box := VBoxContainer.new()
++	box.add_theme_constant_override("separation", 4)
++	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
++	card.add_child(box)
++	var warn := UiKit.label("WARNING  BOSS SIGNAL", 16, NeonPalette.HOT_PINK)
++	warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
++	box.add_child(warn)
++	var n := UiKit.label(boss_name, 64, color)
++	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
++	box.add_child(n)
++	var t := UiKit.label(boss_title, 24, NeonPalette.CREAM)
++	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
++	box.add_child(t)
++	add_child(card)
++	_boss_card = card
++	card.modulate.a = 0.0
++	var tw := card.create_tween()
++	tw.tween_property(card, "modulate:a", 1.0, 0.12)
++	tw.tween_property(card, "modulate:a", 0.0, 0.35).set_delay(maxf(0.0, secs - 0.47))
++	tw.tween_callback(card.queue_free)
++
++
++func hide_boss_intro() -> void:
++	if is_instance_valid(_boss_card):
++		_boss_card.queue_free()
++		_boss_card = null
++
++
+ func _process(delta: float) -> void:
+ 	if _shards == null:
+ 		return
+ 	_time += delta
++	if _boss and is_instance_valid(_boss):
++		var f: float = minf(_boss.hp_ratio(), _boss.intro_ratio())
++		_boss_ghost = move_toward(_boss_ghost, f, delta * (0.25 if _boss_ghost - f < 0.15 else 0.6))
++		if f > _boss_ghost:
++			_boss_ghost = f
++		_boss_label.size = Vector2(size.x, 30)
++		_boss_label.position = Vector2(0, 8)
+ 	# Score rolls up instead of jumping.
+ 	_shown_score = move_toward(_shown_score, _shards.score, maxf(60.0, absf(_shards.score - _shown_score) * 8.0) * delta)
+ 	_score_punch = move_toward(_score_punch, 0.0, delta * 4.0)
+@@ -201,6 +264,7 @@ func _draw() -> void:
+ 	_draw_crosshair()
+ 	_draw_vitals()
+ 	_draw_rank_panel()
++	_draw_boss_bar()
+ 
+ 
+ func _draw_crosshair() -> void:
+@@ -309,6 +373,30 @@ func _draw_vitals() -> void:
+ 	_px(wo, 8, 4, 8, 1, NeonPalette.HOT_PINK) # energy line
+ 
+ 
++const BOSS_BAR_W := 120
++const BOSS_BAR_ROWS := 5
++
++
++## Same slanted segmented pixel bar as HP, in the boss's color, with phase notches at 66%/33%.
++func _draw_boss_bar() -> void:
++	if _boss == null or not is_instance_valid(_boss):
++		return
++	var f: float = minf(_boss.hp_ratio(), _boss.intro_ratio())
++	var w := (BOSS_BAR_W + BOSS_BAR_ROWS) * PX
++	var o := Vector2(floorf((size.x - w) * 0.5), 44.0)
++	var col: Color = _boss.color
++	UiKit.draw_segmented_bar(self, o, PX, BOSS_BAR_W, BOSS_BAR_ROWS, f, _boss_ghost,
++		col, NeonPalette.CREAM, Color("#2a0f45"), 8, true, Color.WHITE, Color("#4b1d7a"))
++	# Phase notches: a night gap through the bar and cream ticks above and below it.
++	for th in [0.66, 0.33]:
++		var x := floorf(BOSS_BAR_W * th)
++		for r in BOSS_BAR_ROWS:
++			var sl := BOSS_BAR_ROWS - 1 - r
++			_px(o, sl + x, r, 1, 1, NeonPalette.NIGHT)
++		_px(o, BOSS_BAR_ROWS - 1 + x, -2, 1, 2, NeonPalette.CREAM)
++		_px(o, x, BOSS_BAR_ROWS, 1, 2, NeonPalette.CREAM)
++
++
+ func _draw_rank_panel() -> void:
+ 	var right := size.x - 24.0
+ 	var top := 128.0
+diff --git a/scripts/projectiles.gd b/scripts/projectiles.gd
+index 7fcd8f7..d778a77 100644
+--- a/scripts/projectiles.gd
++++ b/scripts/projectiles.gd
+@@ -1,12 +1,12 @@
+ extends Node3D
+-## Enemy projectile pool: up to 64 pixel-sprite bolts moved in _physics_process.
++## Enemy projectile pool: up to 128 pixel-sprite bolts moved in _physics_process.
+ ## Walls stop them (physics ray along each step against layer 1); a bolt that passes within
+ ## 0.6 m of the player's center calls player.take_damage(damage). Owned by game_world.
+ 
+ const NeonPalette := preload("res://scripts/palette.gd")
+ const B := preload("res://scripts/world/behavior_math.gd")
+ 
+-const MAX_BOLTS := 64
++const MAX_BOLTS := 128
+ const HIT_RADIUS := 0.6
+ const LIFETIME := 4.0
+ 
+diff --git a/scripts/shards.gd b/scripts/shards.gd
+index 9f8ae65..fd2e9ea 100644
+--- a/scripts/shards.gd
++++ b/scripts/shards.gd
+@@ -79,7 +79,7 @@ func _process(delta: float) -> void:
+ 			combo_dropped.emit(combo)
+ 			combo = 0
+ 			combo_timer = 0.0
+-	for e in _shards:
++	for e in _shards.duplicate():
+ 		var node: Node3D = e["node"]
+ 		if not e["alive"]:
+ 			e["respawn"] -= delta
+@@ -102,6 +102,9 @@ func _collect(e: Dictionary) -> void:
+ 	e["respawn"] = RESPAWN_TIME
+ 	var node: Node3D = e["node"]
+ 	node.visible = false
++	if e.get("once", false):
++		_shards.erase(e)
++		node.queue_free()
+ 	var points := register(node.global_position, e["color"], BASE_POINTS, "SHARD")
+ 	collected.emit(node.global_position, combo, points, e["color"])
+ 
+@@ -120,6 +123,19 @@ func register(pos: Vector3, color: Color, base: int, label: String) -> int:
+ 	return points
+ 
+ 
++## Drops n one-time shards in a ring around pos (boss rewards). They don't respawn.
++func drop_at(pos: Vector3, n: int, radius := 1.6) -> void:
++	for i in n:
++		var color: Color = NeonPalette.LOOT[i % NeonPalette.LOOT.size()]
++		var spr := NeonPalette.pixel_sprite(color, 0.05, "shard")
++		add_child(spr)
++		var a := TAU * i / n
++		var base := Vector3(pos.x + cos(a) * radius, 1.0, pos.z + sin(a) * radius)
++		spr.position = base
++		_shards.append({"node": spr, "color": color, "phase": _rng.randf() * TAU, "alive": true,
++			"respawn": 0.0, "base": base, "once": true})
++
++
+ func reset_run() -> void:
+ 	score = 0
+ 	combo = 0
+diff --git a/scripts/ui/loading_screen.gd b/scripts/ui/loading_screen.gd
+index c87f207..9eeaecc 100644
+--- a/scripts/ui/loading_screen.gd
++++ b/scripts/ui/loading_screen.gd
+@@ -148,6 +148,7 @@ func _new_run() -> void:
+ 	_set_step(2, 4, "MAPPING FLOORS")
+ 	t0 = _now()
+ 	Game.begin_run(path, tree)
++	Game.apply_start_floor()
+ 	_step.text = "MAPPING FLOORS  %d FLOORS TO THE ROOT" % Game.run_length()
+ 	_target = 0.65
+ 	await _hold(t0)
+diff --git a/scripts/world/boss_patterns.gd b/scripts/world/boss_patterns.gd
+new file mode 100644
+index 0000000..af11044
+--- /dev/null
++++ b/scripts/world/boss_patterns.gd
+@@ -0,0 +1,121 @@
++extends RefCounted
++## Pure boss math (no scene tree): phases, attack pattern selection, bolt directions,
++## charge paths and the boss hitscan volume. Angles are in the XZ plane (Vector2(x, z)).
++
++## Phase starts as a fraction of max HP: phase 0 at 100%, phase 1 at 66%, phase 2 at 33%.
++const PHASE_THRESHOLDS := [1.0, 0.66, 0.33]
++const PATTERN_ORDER := ["radial", "spiral", "charge", "summon"]
++## Player hitscan does 1 damage per hit (until Task 6 weapons), so boss_for_dir HP is divided by
++## this for playability. Task 6 can revisit it once weapons have real damage numbers.
++const BOSS_HP_SCALE := 20.0
++const MIN_HP := 20
++const SPIRAL_STEP := 0.32 ## radians per spiral volley in phase 0
++const BASE_COOLDOWN := 2.2 ## seconds between attacks in phase 0
++
++
++static func phase_for(hp_frac: float) -> int:
++	var phase := 0
++	for i in range(1, PHASE_THRESHOLDS.size()):
++		if hp_frac <= PHASE_THRESHOLDS[i] + 0.00001:
++			phase = i
++	return phase
++
++
++## Each phase is faster: animation, bolt speed and attack rate scale with this.
++static func phase_speed(phase: int) -> float:
++	return [1.0, 1.35, 1.7][clampi(phase, 0, 2)]
++
++
++static func attack_cooldown(phase: int) -> float:
++	return BASE_COOLDOWN / phase_speed(phase)
++
++
++## The primary pattern plus one more per phase (next ones in PATTERN_ORDER after the primary).
++static func patterns_for_phase(primary: String, phase: int) -> Array:
++	var start := PATTERN_ORDER.find(primary)
++	if start < 0:
++		start = 0
++	var out := []
++	for i in clampi(phase, 0, 2) + 1:
++		out.append(PATTERN_ORDER[(start + i) % PATTERN_ORDER.size()])
++	return out
++
++
++static func radial_count(phase: int) -> int:
++	return 12 + 4 * clampi(phase, 0, 2)
++
++
++## n unit directions evenly spaced around the circle, the first at `offset` radians.
++static func radial_dirs(n: int, offset: float) -> Array[Vector2]:
++	var out: Array[Vector2] = []
++	for i in n:
++		out.append(Vector2.from_angle(offset + TAU * i / n))
++	return out
++
++
++static func spiral_arms(phase: int) -> int:
++	return 2 + clampi(phase, 0, 2)
++
++
++static func spiral_next(angle: float, phase: int) -> float:
++	return fmod(angle + SPIRAL_STEP * phase_speed(phase), TAU)
++
++
++static func spiral_dirs(angle: float, arms: int) -> Array[Vector2]:
++	return radial_dirs(arms, angle)
++
++
++## Dash from `start` toward `target`, continued until it meets the arena (shrunk by `margin`).
++## Returns {end: Vector2, dir: Vector2, length: float}. Zero length if target == start.
++static func charge_path(start: Vector2, target: Vector2, arena: Rect2, margin: float) -> Dictionary:
++	var d := target - start
++	if d.length() < 0.0001:
++		return {"end": start, "dir": Vector2.ZERO, "length": 0.0}
++	d = d.normalized()
++	var r := arena.grow(-margin)
++	var t := INF
++	if d.x > 0.0001:
++		t = minf(t, (r.end.x - start.x) / d.x)
++	elif d.x < -0.0001:
++		t = minf(t, (r.position.x - start.x) / d.x)
++	if d.y > 0.0001:
++		t = minf(t, (r.end.y - start.y) / d.y)
++	elif d.y < -0.0001:
++		t = minf(t, (r.position.y - start.y) / d.y)
++	t = maxf(t, 0.0)
++	return {"end": start + d * t, "dir": d, "length": t}
++
++
++## Evenly spaced points from a to b (both included), about `spacing` apart: the warning line.
++static func telegraph_points(a: Vector2, b: Vector2, spacing: float) -> Array[Vector2]:
++	var n := maxi(1, int(ceil(a.distance_to(b) / spacing - 0.0001)))
++	var out: Array[Vector2] = []
++	for i in n + 1:
++		out.append(a.lerp(b, float(i) / n))
++	return out
++
++
++static func effective_hp(raw_hp: int) -> int:
++	return maxi(MIN_HP, int(round(raw_hp / BOSS_HP_SCALE)))
++
++
++## Distance along a ray to a vertical cylinder (axis through `center`, y in [y0, y1]), or -1.
++static func ray_cylinder(origin: Vector3, dir: Vector3, center: Vector3, radius: float, y0: float, y1: float) -> float:
++	var o := Vector2(origin.x - center.x, origin.z - center.z)
++	var d := Vector2(dir.x, dir.z)
++	var a := d.dot(d)
++	if a < 0.000001:
++		return -1.0
++	var b := 2.0 * o.dot(d)
++	var c := o.dot(o) - radius * radius
++	var disc := b * b - 4.0 * a * c
++	if disc < 0.0:
++		return -1.0
++	var s := sqrt(disc)
++	for t in [(-b - s) / (2.0 * a), (-b + s) / (2.0 * a)]:
++		if t < 0.0:
++			continue
++		var y: float = origin.y + dir.y * t
++		if y >= y0 and y <= y1:
++			return t
++	return -1.0
+diff --git a/shaders/raycast_world.gdshader b/shaders/raycast_world.gdshader
+index 98c981b..5a2736a 100644
+--- a/shaders/raycast_world.gdshader
++++ b/shaders/raycast_world.gdshader
+@@ -10,6 +10,8 @@ uniform sampler2D map_tex : filter_nearest, repeat_disable;
+ uniform ivec2 map_size = ivec2(16, 16);
+ uniform float cell_size = 3.0;
+ uniform float wall_height = 3.0;
++// Wall textures repeat every wall_tile_height meters (taller boss-floor walls stack them).
++uniform float wall_tile_height = 3.0;
+ // Floor theme 0..3 (from floorgen): swaps wall/floor colors, always inside the Neon Arcade palette.
+ // 0 neon pink, 1 mint/teal, 2 sunset orange, 3 ice blue.
+ uniform int theme = 0;
+@@ -213,7 +215,7 @@ void fragment() {
+ 		vec3 hp = ro + rd * s;
+ 		float u = side == 0 ? hp.z / cell_size : hp.x / cell_size;
+ 		u = fract(u);
+-		float v = clamp(hp.y / wall_height, 0.0, 1.0);
++		float v = fract(clamp(hp.y, 0.0, wall_height - 0.0001) / wall_tile_height);
+ 		albedo = wall_albedo(wall_id, vec2(u, 1.0 - v), hit_cell);
+ 		nrm = side == 0 ? vec3(-step_dir.x, 0.0, 0.0) : vec3(0.0, 0.0, -step_dir.y);
+ 		side_shade = side == 0 ? 1.0 : 0.78; // classic two-tone wall shading
+diff --git a/tests/test_boss_patterns.gd b/tests/test_boss_patterns.gd
+new file mode 100644
+index 0000000..96c224f
+--- /dev/null
++++ b/tests/test_boss_patterns.gd
+@@ -0,0 +1,95 @@
++extends RefCounted
++
++const T := preload("res://tests/t.gd")
++const P := preload("res://scripts/world/boss_patterns.gd")
++
++
++func test_phase_thresholds() -> void:
++	T.eq(P.PHASE_THRESHOLDS, [1.0, 0.66, 0.33], "thresholds 100/66/33")
++	T.eq(P.phase_for(1.0), 0, "full hp phase 0")
++	T.eq(P.phase_for(0.67), 0, "67% phase 0")
++	T.eq(P.phase_for(0.66), 1, "66% phase 1")
++	T.eq(P.phase_for(0.34), 1, "34% phase 1")
++	T.eq(P.phase_for(0.33), 2, "33% phase 2")
++	T.eq(P.phase_for(0.0), 2, "0% phase 2")
++
++
++func test_phase_speed_increases() -> void:
++	T.near(P.phase_speed(0), 1.0, 0.0001, "phase 0 speed")
++	T.ok(P.phase_speed(1) > P.phase_speed(0), "phase 1 faster")
++	T.ok(P.phase_speed(2) > P.phase_speed(1), "phase 2 faster")
++	T.ok(P.attack_cooldown(2) < P.attack_cooldown(0), "phase 2 attacks more often")
++
++
++func test_patterns_per_phase() -> void:
++	T.eq(P.patterns_for_phase("radial", 0), ["radial"], "phase 0 primary only")
++	T.eq(P.patterns_for_phase("radial", 1), ["radial", "spiral"], "phase 1 adds one")
++	T.eq(P.patterns_for_phase("radial", 2), ["radial", "spiral", "charge"], "phase 2 adds two")
++	T.eq(P.patterns_for_phase("summon", 2), ["summon", "radial", "spiral"], "wraps around")
++	T.eq(P.patterns_for_phase("charge", 1), ["charge", "summon"], "charge then summon")
++
++
++func test_radial_directions() -> void:
++	for ph in 3:
++		var n := P.radial_count(ph)
++		var dirs := P.radial_dirs(n, 0.0)
++		T.eq(dirs.size(), n, "radial count phase %d" % ph)
++		for d in dirs:
++			T.near(d.length(), 1.0, 0.0001, "unit dir")
++		T.near(dirs[0].angle(), 0.0, 0.0001, "first dir at offset")
++		T.near(dirs[0].angle_to(dirs[1]), TAU / n, 0.0001, "even spacing")
++	T.eq(P.radial_count(0), 12, "12 bolts in phase 0")
++	T.eq(P.radial_count(1), 16, "16 bolts in phase 1")
++	T.eq(P.radial_count(2), 20, "20 bolts in phase 2")
++	var off := P.radial_dirs(4, PI / 4.0)
++	T.near(off[0].angle(), PI / 4.0, 0.0001, "offset applies")
++	var sum := Vector2.ZERO
++	for d in P.radial_dirs(12, 0.3):
++		sum += d
++	T.near(sum.length(), 0.0, 0.0001, "ring is balanced")
++
++
++func test_spiral_advance() -> void:
++	T.near(P.spiral_next(0.0, 0), P.SPIRAL_STEP, 0.0001, "advances one step")
++	T.near(P.spiral_next(1.0, 2), 1.0 + P.SPIRAL_STEP * P.phase_speed(2), 0.0001, "faster in later phases")
++	T.near(P.spiral_next(TAU - 0.01, 0), fmod(TAU - 0.01 + P.SPIRAL_STEP, TAU), 0.0001, "wraps to [0, TAU)")
++	var arms := P.spiral_dirs(0.5, 3)
++	T.eq(arms.size(), 3, "3 arms")
++	T.near(arms[0].angle(), 0.5, 0.0001, "arm 0 at angle")
++	T.near(arms[0].angle_to(arms[1]), TAU / 3.0, 0.0001, "arms evenly spaced")
++	T.eq(P.spiral_arms(0), 2, "2 arms phase 0")
++	T.eq(P.spiral_arms(2), 4, "4 arms phase 2")
++
++
++func test_charge_path_stays_in_arena() -> void:
++	var arena := Rect2(0, 0, 30, 30)
++	var path := P.charge_path(Vector2(15, 15), Vector2(20, 15), arena, 2.0)
++	T.near(path["end"].x, 28.0, 0.0001, "runs to the far wall minus margin")
++	T.near(path["end"].y, 15.0, 0.0001, "straight line")
++	T.near(path["dir"].x, 1.0, 0.0001, "dir toward target")
++	T.near(path["length"], 13.0, 0.0001, "length")
++	var diag := P.charge_path(Vector2(15, 15), Vector2(16, 16), arena, 2.0)
++	T.near(diag["end"].x, 28.0, 0.0001, "diagonal x")
++	T.near(diag["end"].y, 28.0, 0.0001, "diagonal y")
++	var same := P.charge_path(Vector2(15, 15), Vector2(15, 15), arena, 2.0)
++	T.near(same["length"], 0.0, 0.0001, "no target, no charge")
++	var pts := P.telegraph_points(Vector2(0, 0), Vector2(10, 0), 2.0)
++	T.eq(pts.size(), 6, "points every 2 m including both ends")
++	T.near(pts[5].x, 10.0, 0.0001, "last point at end")
++
++
++func test_effective_hp() -> void:
++	T.eq(P.BOSS_HP_SCALE, 20.0, "scale constant")
++	T.eq(P.effective_hp(400), 20, "min 20")
++	T.eq(P.effective_hp(600), 30, "600/20")
++	T.eq(P.effective_hp(1130), 57, "rounded")
++	T.eq(P.effective_hp(100), 20, "never below 20")
++
++
++func test_ray_hits_cylinder() -> void:
++	var c := Vector3(10, 0, 0)
++	var t := P.ray_cylinder(Vector3(0, 1.5, 0), Vector3(1, 0, 0), c, 1.0, 0.0, 3.0)
++	T.near(t, 9.0, 0.0001, "hit front of cylinder")
++	T.near(P.ray_cylinder(Vector3(0, 1.5, 3), Vector3(1, 0, 0), c, 1.0, 0.0, 3.0), -1.0, 0.0001, "miss to the side")
++	T.near(P.ray_cylinder(Vector3(0, 5.0, 0), Vector3(1, 0, 0), c, 1.0, 0.0, 3.0), -1.0, 0.0001, "miss above")
++	T.near(P.ray_cylinder(Vector3(0, 1.5, 0), Vector3(-1, 0, 0), c, 1.0, 0.0, 3.0), -1.0, 0.0001, "behind")
+diff --git a/tests/test_game_state.gd b/tests/test_game_state.gd
+index bcd878a..7f61db6 100644
+--- a/tests/test_game_state.gd
++++ b/tests/test_game_state.gd
+@@ -207,3 +207,33 @@ func test_dot_named_root_display_name_is_hidden() -> void:
+ 	var tree := Scanner.scan(p)
+ 	T.eq(GameState.display_name(tree), "HIDDEN", "dot-named root masked")
+ 	DirAccess.remove_absolute(p)
++
++
++func test_boss_info_defaults_and_bible() -> void:
++	_fixture()
++	var g := _game()
++	g.start_run(ROOT)
++	var info: Dictionary = g.boss_info(0)
++	T.eq(info["name"], "DEEP WARDEN", "default name from dir")
++	T.eq(info["title"], "KEEPER OF 3 FILES", "default title from subtree files")
++	g.bible["floors"][1]["boss"] = {"name": "THE COMPILER", "title": "LORD OF BUILDS"}
++	T.eq(g.boss_info(1)["name"], "THE COMPILER", "bible name wins")
++	T.eq(g.boss_info(1)["title"], "LORD OF BUILDS", "bible title wins")
++	g.run_path[2]["hidden"] = true
++	T.eq(g.boss_info(2)["name"], "HIDDEN WARDEN", "hidden dir masked")
++	g.free()
++
++
++func test_start_floor_applied_once() -> void:
++	_fixture()
++	var g := _game()
++	g.start_run(ROOT)
++	g.start_floor = 2
++	g.apply_start_floor()
++	T.eq(g.floor_index, 2, "jumped to floor 2")
++	T.eq(g.start_floor, 0, "consumed")
++	g.floor_index = 0
++	g.start_floor = 99
++	g.apply_start_floor()
++	T.eq(g.floor_index, 2, "clamped to the root floor")
++	g.free()

@@ -3,26 +3,38 @@
 A folder-born raycaster roguelike: pick a folder, a local model writes its story,
 fight your way up to the root. See the plan doc for the full design.
 
-## Current state: M0 renderer + M0.5 "Neon Arcade" art pass
+## How to play
 
-- One art style everywhere: `shaders/pixel_palette.gdshader` pixelates the whole 3D view and
-  maps every pixel to the Neon Arcade palette (`scripts/palette.gd`). No bloom, no glossy materials.
-- First-person and third-person camera (press V). Third person is an over-the-shoulder chase cam
-  that won't clip through walls.
-- First loop: collect data shards (`scripts/shards.gd`), chain them inside 2.5 s for a combo
-  multiplier, with pixel bursts, a screen flash, a rising blip and floating "+points" popups.
-- HUD (`scripts/hud.gd`): rolling score, combo meter, dash meter (1.5 s cooldown), crosshair.
+1. Start the game. On the main menu, press **CHOOSE FOLDER** (or paste a path and press GO,
+   or pick a recent folder).
+2. The loading screen scans the folder (read-only: only names, sizes and dates; nothing is
+   opened, written or sent anywhere), maps the floors and builds the first one.
+3. You start in the deepest folder (always following the biggest subfolder) and fight your way
+   up, one parent folder per floor, to the folder you chose. The HUD shows `FLOOR n/N  <NAME>`.
+4. Each floor's exit portal is locked until you purge 70% of its glitches (the line under the
+   floor name counts kills). Walk into the open portal to go up a floor.
+5. Clear the root floor to win. If you die, you can retry the same folder or go back to the menu.
+   Your score and best combo carry across floors within a run.
 
-### M0 details
+Same folder, same layout: floors are seeded from each folder's path.
 
-- `shaders/raycast_world.gdshader`: the retro layer. A per-pixel DDA raycaster on a
-  full-screen quad. It snaps to a low-res pixel grid, quantizes and dithers the palette,
-  takes "light spill" from modern lights, and **writes real depth**.
-- Everything else (boss core, light orbs, crystals) is normal Godot 3D at native
-  resolution, hidden correctly behind raycast walls.
-- `scripts/graphics_settings.gd`: Low / Medium / High presets (autoload `Graphics`),
-  saved to `user://settings.cfg`. They also drive the era gradient (retro to modern).
-- `scripts/player.gd`: a basic movement controller. M1 replaces it.
+## Controls
+
+WASD move, mouse look, click shoot, Space jump, Shift dash (1.5 s cooldown), V switch
+first/third person, Esc pause menu (graphics presets Low/Medium/High, resume, main menu).
+
+## Structure
+
+- `scenes/boot.tscn` (`scripts/ui/main_menu.gd`): title, folder picker, recent folders.
+- `scenes/loading.tscn` (`scripts/ui/loading_screen.gd`): threaded scan and floor build with a
+  segmented progress bar. Also shown between floors.
+- `scenes/game.tscn` (`scripts/game_world.gd`): one floor built from `Game.current_floor()`.
+- `scripts/game_state.gd`: the `Game` autoload (run path, floors, score, recent folders).
+- `scripts/world/`: pure logic (scanner, digest, floor and mob generators), unit-tested.
+- `scripts/ui/ui_kit.gd`: the one UI style used by every screen.
+- `shaders/raycast_world.gdshader`: the raycast level layer (writes real depth so normal 3D
+  meshes are hidden behind its walls). `shaders/pixel_palette.gdshader` pixelates the whole
+  view into the Neon Arcade palette (`scripts/palette.gd`).
 
 ## Run it on a Mac
 
@@ -30,11 +42,16 @@ fight your way up to the root. See the plan doc for the full design.
 2. Open Godot, click Import, and pick this folder's `project.godot`.
 3. Press F5 (or the Play button).
 
-Controls: WASD to move, mouse to look, Space to jump, Shift to dash, V to switch camera,
-Esc for the graphics menu, and 1/2/3 for Low/Medium/High.
+## Tests
+
+    godot --headless --path . -s res://tests/run_tests.gd
 
 ## Automated screenshots
 
     godot --path . -- --shots=/absolute/output/dir
+    godot --path . -- --autostart=/absolute/folder --shots=/absolute/output/dir
 
-This renders 7 fixed views (presets, occlusion, combo HUD, third person) and quits.
+The first saves `menu.png` and quits. With `--autostart` it also saves `loading.png`, then
+renders fixed views of the first floor (spawn at each preset, combo HUD, third person, exit
+portal, the four wall themes, UI kit, pause menu, end screen) and quits. `--autostart` alone
+skips the menu and starts a run on that folder.

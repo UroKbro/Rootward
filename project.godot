@@ -1,23 +1,17 @@
-; Engine configuration file.
-; It's best edited using the editor UI and not directly,
-; since the parameters that go here are not all obvious.
-;
-; Format:
-;   [section] ; section goes between []
-;   param=value ; assign values to parameters
-
+; Rootward - Godot 4.5 project
 config_version=5
 
 [application]
 
 config/name="Rootward"
-config/description="Folder-born raycaster roguelike. Milestone M0: hybrid renderer test."
-run/main_scene="res://scenes/m0_sandbox.tscn"
+config/description="Folder-born raycaster roguelike: pick a folder, fight your way up to the root."
+run/main_scene="res://scenes/boot.tscn"
 config/features=PackedStringArray("4.5", "Forward Plus")
 
 [autoload]
 
 Graphics="*res://scripts/graphics_settings.gd"
+Game="*res://scripts/game_state.gd"
 
 [display]
 
@@ -31,5 +25,6 @@ common/physics_ticks_per_second=120
 
 [rendering]
 
+renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="forward_plus"
 anti_aliasing/quality/msaa_3d=1

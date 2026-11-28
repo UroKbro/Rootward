@@ -1,6 +1,7 @@
 extends Control
 
 const NeonPalette := preload("res://scripts/palette.gd")
+const UiKit := preload("res://scripts/ui/ui_kit.gd")
 ## Crisp HUD drawn above the pixel filter, in the Silkscreen pixel font.
 ## - Bottom left: "vitals" panel: pixel heart badge, slanted segmented HP bar with a
 ##   chip-damage trail, and a cyan shield bar underneath. Weapon chip beside it.
@@ -30,6 +31,8 @@ var _rank_name: Label
 var _feed: VBoxContainer
 var _hp_text: Label
 var _banner: Label
+var _floor_label: Label
+var _objective: Label
 var _shown_score := 0.0
 var _score_punch := 0.0
 var _combo_punch := 0.0
@@ -53,7 +56,7 @@ func setup(player: Node, shards: Node, enemies: Node) -> void:
 	_combo_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	add_child(_combo_label)
 	_status = _make_label(16, NeonPalette.CREAM)
-	_status.position = Vector2(16, 12)
+	_status.position = Vector2(16, 76)
 	add_child(_status)
 	_rank_letter = _make_label(64, NeonPalette.VIOLET)
 	add_child(_rank_letter)
@@ -69,6 +72,10 @@ func setup(player: Node, shards: Node, enemies: Node) -> void:
 	_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner.modulate.a = 0.0
 	add_child(_banner)
+	_floor_label = _make_label(24, NeonPalette.YELLOW)
+	add_child(_floor_label)
+	_objective = _make_label(16, NeonPalette.CREAM)
+	add_child(_objective)
 
 	_shards.scored.connect(_on_scored)
 	_shards.combo_dropped.connect(_on_combo_dropped)
@@ -86,6 +93,22 @@ func _make_label(size: int, color: Color) -> Label:
 	l.add_theme_constant_override("outline_size", maxi(6, size / 4))
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return l
+
+
+## Top-left floor title: "FLOOR n/N  <NAME>".
+func set_floor_label(text: String) -> void:
+	_floor_label.text = text
+
+
+## Line under the floor title (exit lock state).
+func set_objective(text: String, color: Color) -> void:
+	_objective.text = text
+	_objective.add_theme_color_override("font_color", color)
+
+
+## Jump the rolling score to the real value (a new floor starts with the run's score).
+func snap_score() -> void:
+	_shown_score = _shards.score
 
 
 func show_banner(text: String, color: Color) -> void:
@@ -152,6 +175,9 @@ func _process(delta: float) -> void:
 	_rank_name.position = Vector2(right - 180, panel_top + 16)
 	_feed.position = Vector2(right - 236, panel_top + 84)
 	_feed.size = Vector2(228, 160)
+
+	_floor_label.position = Vector2(16, 12)
+	_objective.position = Vector2(16, 46)
 
 	var bottom := size.y - 24.0
 	_hp_text.text = "%d" % int(ceil(_player.health))
@@ -241,25 +267,15 @@ func _draw_vitals() -> void:
 	var rows := 5
 	var hp_f: float = _player.health / _player.MAX_HEALTH
 	var ghost_f: float = _ghost_hp / _player.MAX_HEALTH
-	for r in rows:
-		var slant := rows - 1 - r
-		_px(o, bx + slant - 1, 2 + r, bw + 2, 1, NeonPalette.NIGHT)
-		for x in bw:
-			var f := (x + 0.5) / bw
-			var col: Color
-			if f <= hp_f:
-				col = NeonPalette.HOT_PINK if r > 0 else Color("#ff6b6b")
-				if r == rows - 1:
-					col = Color("#8a1f5c")
-				if low and pulse > 0.6:
-					col = col.lightened(0.25)
-			elif f <= ghost_f:
-				col = NeonPalette.CREAM
-			else:
-				col = Color("#2a0f45")
-			if x % 6 == 5:
-				col = col.darkened(0.45) # segment notches
-			_px(o, bx + slant + x, 2 + r, 1, 1, col)
+	var fill_col := NeonPalette.HOT_PINK
+	var top_col := Color("#ff6b6b")
+	var bot_col := Color("#8a1f5c")
+	if low and pulse > 0.6:
+		fill_col = fill_col.lightened(0.25)
+		top_col = top_col.lightened(0.25)
+		bot_col = bot_col.lightened(0.25)
+	UiKit.draw_segmented_bar(self, o + Vector2(bx, 2) * PX, PX, bw, rows, hp_f, ghost_f,
+		fill_col, NeonPalette.CREAM, Color("#2a0f45"), 6, true, top_col, bot_col)
 	# Arrow cap on the right end.
 	for r in rows:
 		var slant := rows - 1 - r

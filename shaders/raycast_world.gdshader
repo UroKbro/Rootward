@@ -10,6 +10,9 @@ uniform sampler2D map_tex : filter_nearest, repeat_disable;
 uniform ivec2 map_size = ivec2(16, 16);
 uniform float cell_size = 3.0;
 uniform float wall_height = 3.0;
+// Floor theme 0..3 (from floorgen): swaps wall/floor colors, always inside the Neon Arcade palette.
+// 0 neon pink, 1 mint/teal, 2 sunset orange, 3 ice blue.
+uniform int theme = 0;
 
 // Retro look, driven by graphics presets and the era gradient.
 uniform vec2 pixel_res = vec2(480.0, 270.0);
@@ -49,6 +52,39 @@ int wall_at(ivec2 c) {
 	return int(texelFetch(map_tex, c, 0).r * 255.0 + 0.5);
 }
 
+const vec3 P_NIGHT = vec3(0.078, 0.031, 0.129);
+const vec3 P_DEEP = vec3(0.165, 0.059, 0.271);
+const vec3 P_PURPLE = vec3(0.294, 0.114, 0.478);
+const vec3 P_VIOLET = vec3(0.482, 0.173, 0.749);
+const vec3 P_ELECTRIC = vec3(0.769, 0.231, 1.0);
+const vec3 P_PINK = vec3(1.0, 0.180, 0.533);
+const vec3 P_CORAL = vec3(1.0, 0.420, 0.420);
+const vec3 P_ORANGE = vec3(1.0, 0.624, 0.110);
+const vec3 P_YELLOW = vec3(1.0, 0.824, 0.247);
+const vec3 P_LIME = vec3(0.722, 1.0, 0.235);
+const vec3 P_MINT = vec3(0.180, 0.949, 0.659);
+const vec3 P_CYAN = vec3(0.098, 0.827, 1.0);
+const vec3 P_BLUE = vec3(0.227, 0.420, 1.0);
+const vec3 P_NAVY = vec3(0.071, 0.227, 0.420);
+const vec3 P_TEAL = vec3(0.051, 0.369, 0.420);
+const vec3 P_PLUM = vec3(0.541, 0.122, 0.361);
+
+// Per-theme swatches: [brick dark, brick light, brick accent, mortar, floor a, floor b, grout, glyph].
+vec3 swatch(int k) {
+	if (theme == 1) {
+		vec3 t1[8] = vec3[8](P_TEAL, P_MINT, P_YELLOW, P_NAVY, P_NAVY, P_TEAL, P_MINT, P_CYAN);
+		return t1[k];
+	} else if (theme == 2) {
+		vec3 t2[8] = vec3[8](P_ORANGE, P_YELLOW, P_PINK, P_PLUM, P_DEEP, P_PLUM, P_ORANGE, P_YELLOW);
+		return t2[k];
+	} else if (theme == 3) {
+		vec3 t3[8] = vec3[8](P_BLUE, P_CYAN, P_ELECTRIC, P_NAVY, P_DEEP, P_NAVY, P_BLUE, P_MINT);
+		return t3[k];
+	}
+	vec3 t0[8] = vec3[8](vec3(0.85, 0.15, 0.50), P_PINK, P_ORANGE, P_PURPLE, P_PURPLE, P_VIOLET, P_ELECTRIC, P_LIME);
+	return t0[k];
+}
+
 // Procedural wall materials so M0 needs no art assets. uv in [0,1] across one cell face.
 vec3 wall_albedo(int id, vec2 uv, ivec2 cell) {
 	float n = hash12(vec2(cell) * 7.13 + floor(uv * 16.0));
@@ -65,7 +101,7 @@ vec3 wall_albedo(int id, vec2 uv, ivec2 cell) {
 		float on = step(0.6, hash12(g + vec2(cell) * 3.1));
 		float row_gap = step(0.25, fract(uv.y * 18.0));
 		vec3 base = vec3(0.16, 0.06, 0.27);
-		return mix(base, vec3(0.72, 1.0, 0.24), on * row_gap);
+		return mix(base, swatch(7), on * row_gap);
 	}
 	// Default: hot-pink bricks with violet mortar.
 	vec2 b = uv * vec2(4.0, 8.0);
@@ -73,8 +109,8 @@ vec3 wall_albedo(int id, vec2 uv, ivec2 cell) {
 	vec2 f = fract(b);
 	float mortar = step(0.07, f.x) * step(0.12, f.y);
 	float pick = hash12(floor(b) + vec2(cell) * 5.0);
-	vec3 brick = pick > 0.85 ? vec3(1.0, 0.62, 0.11) : mix(vec3(0.85, 0.15, 0.50), vec3(1.0, 0.18, 0.53), pick);
-	return mix(vec3(0.29, 0.11, 0.48), brick, mortar);
+	vec3 brick = pick > 0.85 ? swatch(2) : mix(swatch(0), swatch(1), pick);
+	return mix(swatch(3), brick, mortar);
 }
 
 vec3 floor_albedo(vec2 p) {
@@ -82,8 +118,8 @@ vec3 floor_albedo(vec2 p) {
 	float checker = mod(tile.x + tile.y, 2.0);
 	vec2 f = fract(p / 1.5);
 	float grout = step(0.05, f.x) * step(0.05, f.y);
-	vec3 c = mix(vec3(0.29, 0.11, 0.48), vec3(0.48, 0.17, 0.75), checker);
-	return mix(vec3(0.77, 0.23, 1.0), c, grout);
+	vec3 c = mix(swatch(4), swatch(5), checker);
+	return mix(swatch(6), c, grout);
 }
 
 vec3 ceiling_albedo(vec2 p) {

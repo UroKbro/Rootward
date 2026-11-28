@@ -1,0 +1,145 @@
+extends Control
+## Main menu (boot.tscn): pick a folder (native dialog, pasted path or a recent one) and go.
+## --autostart=/abs/path skips straight to the loading screen; --shots=DIR saves menu.png.
+
+const NeonPalette := preload("res://scripts/palette.gd")
+const UiKit := preload("res://scripts/ui/ui_kit.gd")
+const Backdrop := preload("res://scripts/ui/backdrop.gd")
+
+var _choose: Button
+var _path_edit: LineEdit
+var _error: Label
+var _dialog: FileDialog
+
+
+func _ready() -> void:
+	UiKit.apply_theme()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var bg: Control = Backdrop.new()
+	add_child(bg)
+	_build()
+	_choose.grab_focus()
+
+	if Game.shots_dir != "":
+		for i in 20:
+			await get_tree().process_frame
+		await Game.save_shot("menu.png")
+		if Game.autostart_path == "":
+			get_tree().quit()
+			return
+	if Game.autostart_path != "":
+		var p := Game.autostart_path
+		Game.autostart_path = "" # only once; the menu is shown normally afterwards
+		_start(p)
+
+
+func _build() -> void:
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(center)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	center.add_child(col)
+
+	var title: Label = UiKit.title("ROOTWARD")
+	title.add_theme_font_size_override("font_size", 112)
+	title.add_theme_constant_override("outline_size", 24)
+	col.add_child(title)
+	var sub := UiKit.label("fight your way to the root", 24, NeonPalette.CREAM)
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(sub)
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(0, 12)
+	col.add_child(gap)
+
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", UiKit.panel_style(NeonPalette.HOT_PINK))
+	col.add_child(panel)
+	var box := VBoxContainer.new()
+	box.custom_minimum_size = Vector2(560, 0)
+	box.add_theme_constant_override("separation", 10)
+	panel.add_child(box)
+
+	_choose = UiKit.button("CHOOSE FOLDER", NeonPalette.HOT_PINK)
+	_choose.pressed.connect(_open_dialog)
+	box.add_child(_choose)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	box.add_child(row)
+	_path_edit = UiKit.line_edit("or paste a folder path")
+	_path_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_path_edit.text_submitted.connect(func(t: String): _start(t))
+	row.add_child(_path_edit)
+	var go := UiKit.button("GO", NeonPalette.MINT)
+	go.custom_minimum_size = Vector2(112, 48)
+	go.pressed.connect(func(): _start(_path_edit.text))
+	row.add_child(go)
+
+	_error = UiKit.label("", 16, NeonPalette.HOT_PINK)
+	_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_error.visible = false
+	box.add_child(_error)
+
+	if not Game.recent_folders.is_empty():
+		var rl := UiKit.label("RECENT", 16, NeonPalette.VIOLET)
+		box.add_child(rl)
+		for p in Game.recent_folders:
+			var b := UiKit.button(_recent_text(p), NeonPalette.CYAN)
+			b.add_theme_font_size_override("font_size", 16)
+			b.custom_minimum_size = Vector2(0, 40)
+			b.tooltip_text = p
+			b.clip_text = true
+			b.pressed.connect(_start.bind(p))
+			box.add_child(b)
+
+	var quit := UiKit.button("QUIT", NeonPalette.ORANGE)
+	quit.pressed.connect(func(): get_tree().quit())
+	box.add_child(quit)
+
+	var privacy := UiKit.label("Read-only. Nothing leaves this computer.", 16, NeonPalette.MINT)
+	privacy.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(privacy)
+
+
+static func _recent_text(p: String) -> String:
+	var name := p.get_file() if p.get_file() != "" else p
+	var parent := p.get_base_dir()
+	if parent.length() > 28:
+		parent = "..." + parent.right(25)
+	return "%s   %s" % [name.to_upper(), parent]
+
+
+func _open_dialog() -> void:
+	if _dialog == null:
+		_dialog = FileDialog.new()
+		_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+		_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_dialog.use_native_dialog = true
+		_dialog.title = "Choose a folder to play"
+		_dialog.dir_selected.connect(_start)
+		add_child(_dialog)
+	_dialog.current_dir = OS.get_environment("HOME")
+	_dialog.popup_centered_ratio(0.6)
+
+
+func _start(raw: String) -> void:
+	var p := raw.strip_edges()
+	# Paths dragged from Finder/Terminal may come quoted or with escaped spaces.
+	if p.length() >= 2 and (p[0] == "'" or p[0] == "\"") and p[p.length() - 1] == p[0]:
+		p = p.substr(1, p.length() - 2)
+	p = p.replace("\\ ", " ")
+	if p.begins_with("~"):
+		p = OS.get_environment("HOME") + p.substr(1)
+	if p == "" or not p.is_absolute_path() or not DirAccess.dir_exists_absolute(p):
+		_error.text = "FOLDER NOT FOUND"
+		_error.visible = true
+		return
+	Game.request_run(p)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
+		_choose.grab_focus()
