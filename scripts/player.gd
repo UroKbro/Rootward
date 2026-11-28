@@ -2,6 +2,7 @@ extends CharacterBody3D
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const AM := preload("res://scripts/world/ability_math.gd")
+const Inputs := preload("res://scripts/input_setup.gd")
 ## Player: momentum movement, jump, dash, mouse look, and a first/third-person camera (V).
 ## M1 adds the full move set (slide, double jump, wall-kick, coyote time).
 
@@ -15,6 +16,11 @@ const BASE_SPEED := 9.0
 @export var dash_speed := 22.0
 @export var dash_cooldown := 1.5 ## seconds; longer per your review, upgrades can shorten it later
 @export var mouse_sensitivity := 0.0025
+const STICK_LOOK_RATE := 3.4 ## rad/s at full right-stick deflection, before the sensitivity setting
+const ASSIST_PERIOD := 0.08 ## aim assist re-checks the crosshair this often (one ray, not per frame)
+var _assist_t := 0.0
+var _assist_on := false
+var _wish_mag := 1.0
 
 @export var third_person_distance := 3.6
 
@@ -30,6 +36,7 @@ var _dash_gap := 0.0 ## seconds until the next dash is allowed
 var max_dash := 1
 var _bob_t := 0.0
 var input_enabled := true
+var _swallow := false ## after a menu closes, jump/dash/shoot/melee/abilities stay dead until released
 
 signal dashed
 signal damaged(amount: int)
@@ -51,7 +58,7 @@ var _since_hit := 99.0
 var invuln := 0.0
 ## The weapon system (scripts/weapons.gd), set by game_world. Fires on the trigger, 1-4 / wheel switch.
 var weapons: Node
-## The ability runtime (scripts/abilities.gd), set by game_world. Q / E use the two slots.
+## The ability runtime (scripts/abilities.gd), set by game_world. ability_1 / ability_2 use the two slots.
 var abilities: Node
 
 
@@ -203,28 +210,62 @@ func _apply_view(tp: bool) -> void:
 	tw.tween_property(pivot, "position", Vector3(0.95 if tp else 0.0, 1.6 if not tp else 2.0, 0.0), 0.25)
 
 
+## Called when input comes back (menu / pick closed): held buttons must not fire until released.
+func swallow_until_release() -> void:
+	_swallow = true
+
+
+func _gated_held() -> bool:
+	for a in ["jump", "dash", "shoot", "melee", "ability_1", "ability_2"]:
+		if Input.is_action_pressed(a):
+			return true
+	return false
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if not input_enabled:
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		rotate_y(-event.relative.x * mouse_sensitivity)
-		_pitch = clampf(_pitch - event.relative.y * mouse_sensitivity, -1.4, 1.4)
-		pivot.rotation.x = _pitch
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.physical_keycode == KEY_V:
-			toggle_view()
-		elif weapons != null and event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_4:
-			weapons.select(weapons.ORDER[event.physical_keycode - KEY_1])
-	if abilities != null and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		_look(event.relative * mouse_sensitivity * Graphics.sensitivity)
+	if event.is_action_pressed("camera_toggle"):
+		toggle_view()
+	elif weapons != null:
+		for i in 4:
+			if event.is_action_pressed("weapon_%d" % (i + 1)):
+				weapons.select(weapons.ORDER[i])
+		if event.is_action_pressed("weapon_prev"):
+			weapons.cycle(-1)
+		elif event.is_action_pressed("weapon_next"):
+			weapons.cycle(1)
+	if abilities != null and not _swallow and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		if event.is_action_pressed("ability_1"):
 			abilities.use(0)
 		elif event.is_action_pressed("ability_2"):
 			abilities.use(1)
-	if event is InputEventMouseButton and event.pressed and weapons != null:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			weapons.cycle(-1)
-		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			weapons.cycle(1)
+
+
+## Turns the view by a yaw/pitch delta in radians (mouse motion, right stick and look keys share it).
+func _look(d: Vector2) -> void:
+	rotate_y(-d.x)
+	_pitch = clampf(_pitch - d.y, -1.4, 1.4)
+	pivot.rotation.x = _pitch
+
+
+func _process(delta: float) -> void:
+	if not input_enabled or pivot == null:
+		return
+	var lv := Input.get_vector("look_left", "look_right", "look_up", "look_down")
+	if lv == Vector2.ZERO:
+		return
+	lv *= lv.length() # response curve: fine aim near the center, full speed at the edge
+	var slow := 1.0
+	if Inputs.last_device == "joypad" and weapons != null:
+		_assist_t -= delta
+		if _assist_t <= 0.0:
+			_assist_t = ASSIST_PERIOD
+			_assist_on = weapons.crosshair_on_target()
+		slow = Inputs.assist_scale(_assist_on, "joypad")
+	_look(lv * STICK_LOOK_RATE * Graphics.sensitivity * slow * delta)
 
 
 func look_at_point(target: Vector3) -> void:
@@ -243,18 +284,19 @@ func _physics_process(delta: float) -> void:
 	_since_hit += delta
 	if _since_hit > SHIELD_REGEN_DELAY:
 		shield = minf(max_shield, shield + SHIELD_REGEN_RATE * delta)
+	_swallow = Inputs.gate_step(_swallow, _gated_held())
+	var acting := input_enabled and not _swallow
 	if weapons != null:
-		var live := input_enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
-		weapons.trigger(live and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT), delta)
-		weapons.melee_tick(live and Input.is_action_pressed("melee"), delta)
+		var live := acting and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+		weapons.trigger(live and Input.is_action_pressed("shoot"), delta)
+		weapons.melee_tick(live and Input.is_action_pressed("melee") and not Inputs.melee_blocked, delta)
 
 	var wish := Vector3.ZERO
 	if input_enabled:
-		var iv := Vector2(
-			float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)),
-			float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W)))
+		var iv := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 		wish = (transform.basis * Vector3(iv.x, 0.0, iv.y))
 		wish.y = 0.0
+		_wish_mag = clampf(iv.length(), 0.0, 1.0)
 		wish = wish.normalized()
 
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
@@ -267,7 +309,7 @@ func _physics_process(delta: float) -> void:
 		hv = _accelerate(hv, wish, air_accel, delta)
 
 	_dash_gap = AM.dash_gap_tick(_dash_gap, delta)
-	if input_enabled and Input.is_physical_key_pressed(KEY_SHIFT) and _dash_charges > 0 and _dash_gap <= 0.0:
+	if acting and Input.is_action_pressed("dash") and _dash_charges > 0 and _dash_gap <= 0.0:
 		_dash_gap = AM.DASH_GAP
 		var dir := wish if wish != Vector3.ZERO else -transform.basis.z
 		hv = dir * dash_speed
@@ -279,7 +321,7 @@ func _physics_process(delta: float) -> void:
 	velocity.x = hv.x
 	velocity.z = hv.z
 	if is_on_floor():
-		if input_enabled and Input.is_physical_key_pressed(KEY_SPACE):
+		if acting and Input.is_action_pressed("jump"):
 			velocity.y = jump_velocity
 	else:
 		velocity.y -= gravity * delta
@@ -302,5 +344,5 @@ func _accelerate(hv: Vector3, wish: Vector3, a: float, delta: float) -> Vector3:
 		return hv
 	# Only cap speed along the wish direction, so dashes keep their momentum.
 	var along := hv.dot(wish)
-	var add := clampf(max_speed - along, 0.0, a * delta)
+	var add := clampf(max_speed * _wish_mag - along, 0.0, a * delta)
 	return hv + wish * add

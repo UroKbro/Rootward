@@ -1,4 +1,5 @@
 extends Node
+const Inputs := preload("res://scripts/input_setup.gd")
 ## Graphics presets (Low / Medium / High) plus per-option overrides.
 ## Autoloaded as `Graphics`. Anything that renders listens to `changed`.
 
@@ -36,11 +37,19 @@ var preset: String = "Medium"
 var overrides: Dictionary = {}
 ## 0.0 = deepest floor, 1.0 = root. Drives the per-floor palette mood later (M6), never the art style.
 var era: float = 0.0
+## Look sensitivity multiplier (mouse and stick), gamepad rumble toggle, fullscreen state. Persisted with the preset.
+const SENS_MIN := 0.5
+const SENS_MAX := 2.0
+const SENS_STEP := 0.25
+var sensitivity := 1.0
+var rumble := true
+var fullscreen := false
 
 
 func _ready() -> void:
 	_load()
 	apply()
+	apply_window()
 
 
 func get_value(key: String) -> Variant:
@@ -86,6 +95,46 @@ func apply() -> void:
 	changed.emit()
 
 
+func set_sensitivity(v: float) -> void:
+	sensitivity = clampf(snappedf(v, SENS_STEP), SENS_MIN, SENS_MAX)
+	_save()
+
+
+func set_rumble(on: bool) -> void:
+	rumble = on
+	Inputs.rumble_enabled = on
+	_save()
+
+
+func set_fullscreen(on: bool) -> void:
+	fullscreen = on
+	apply_window()
+	_save()
+
+
+static func mode_is_fullscreen(mode: int) -> bool:
+	return mode == DisplayServer.WINDOW_MODE_FULLSCREEN or mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN
+
+
+## Toggles from the real window mode, not the stored flag (which can be stale).
+func toggle_fullscreen() -> void:
+	set_fullscreen(not mode_is_fullscreen(DisplayServer.window_get_mode()))
+
+
+## Adopts the real window mode into the flag and persists it when they differ.
+func sync_from_window() -> void:
+	var real := mode_is_fullscreen(DisplayServer.window_get_mode())
+	if real != fullscreen:
+		fullscreen = real
+		_save()
+
+
+func apply_window() -> void:
+	var want := DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED
+	if DisplayServer.window_get_mode() != want:
+		DisplayServer.window_set_mode(want)
+
+
 func _load() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(SAVE_PATH) != OK:
@@ -95,12 +144,20 @@ func _load() -> void:
 	if not PRESETS.has(preset):
 		preset = "Medium"
 	overrides = cfg.get_value("graphics", "overrides", {})
+	sensitivity = clampf(float(cfg.get_value("input", "sensitivity", 1.0)), SENS_MIN, SENS_MAX)
+	rumble = bool(cfg.get_value("input", "rumble", true))
+	Inputs.rumble_enabled = rumble
+	fullscreen = bool(cfg.get_value("window", "fullscreen", false))
 
 
 func _save() -> void:
 	var cfg := ConfigFile.new()
+	cfg.load(SAVE_PATH) # keep sections other systems may add
 	cfg.set_value("graphics", "preset", preset)
 	cfg.set_value("graphics", "overrides", overrides)
+	cfg.set_value("input", "sensitivity", sensitivity)
+	cfg.set_value("input", "rumble", rumble)
+	cfg.set_value("window", "fullscreen", fullscreen)
 	cfg.save(SAVE_PATH)
 
 

@@ -1,6 +1,6 @@
 extends Control
 ## Card pick screen (UI kit): choose 1 of N upgrade cards. Each card shows a kind badge (ITEM / CHARM /
-## ABILITY), icon, name and ONE short line. Mouse or keyboard (arrows + Enter, or keys 1-3).
+## ABILITY), icon, name and ONE short line. Mouse, keyboard (arrows + Enter, or keys 1-3) or gamepad (d-pad + A, B = back / skip).
 ## When the new card needs a slot (4th charm, 3rd ability) a second step asks what to replace.
 ##   setup(title, offers, reroll_fn, rerolls, can_skip)  then await `finished(id, replace_index)`
 ##   id == "" means skipped.
@@ -22,6 +22,11 @@ var _can_skip := false
 var _panel_holder: CenterContainer
 var _cards: Array[Button] = []
 var _done := false
+var _in_replace := false
+var _skip_btn: Button
+var _back_btn: Button
+var _slot_badges: Array = [] ## [Label, ability slot index] on the replace step
+var _foot: Array[Button] = [] ## buttons under the cards (REROLL / SKIP / BACK)
 
 
 func setup(title: String, offers: Array, reroll_fn: Callable, rerolls := 0, can_skip := false) -> void:
@@ -32,6 +37,9 @@ func setup(title: String, offers: Array, reroll_fn: Callable, rerolls := 0, can_
 	_can_skip = can_skip
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	var isetup := get_node_or_null("/root/InputSetup")
+	if isetup != null:
+		isetup.device_changed.connect(_relabel)
 	var dim := ColorRect.new()
 	dim.color = Color(NeonPalette.NIGHT, 0.8)
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -51,6 +59,10 @@ func _reset_panel(accent: Color) -> VBoxContainer:
 		_panel_holder.remove_child(c)
 		c.queue_free()
 	_cards.clear()
+	_foot.clear()
+	_skip_btn = null
+	_back_btn = null
+	_slot_badges.clear()
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", UiKit.panel_style(accent))
 	_panel_holder.add_child(panel)
@@ -67,6 +79,7 @@ func _centered(text: String, size: int, color: Color) -> Label:
 
 
 func _show_offers() -> void:
+	_in_replace = false
 	var box := _reset_panel(NeonPalette.YELLOW)
 	box.add_child(_centered(_title, 32, NeonPalette.YELLOW))
 	box.add_child(_centered("PICK ONE", 16, NeonPalette.VIOLET))
@@ -89,11 +102,15 @@ func _show_offers() -> void:
 		rb.custom_minimum_size = Vector2(240, 48)
 		rb.pressed.connect(_on_reroll)
 		foot.add_child(rb)
+		_foot.append(rb)
 	if _can_skip:
 		var sb := UiKit.button("SKIP", NeonPalette.CYAN)
 		sb.custom_minimum_size = Vector2(240, 48)
 		sb.pressed.connect(_finish.bind("", -1))
 		foot.add_child(sb)
+		_foot.append(sb)
+		_skip_btn = sb
+		_relabel()
 	_focus_first.call_deferred()
 
 
@@ -112,6 +129,7 @@ func _on_reroll() -> void:
 
 ## Step 2: the new card needs a slot. Show what is held and let the player pick one to replace.
 func _show_replace(new_id: String) -> void:
+	_in_replace = true
 	var nd: Dictionary = Defs.DEFS[new_id]
 	var is_charm: bool = nd["kind"] == "charm"
 	var box := _reset_panel(nd["color"])
@@ -126,15 +144,30 @@ func _show_replace(new_id: String) -> void:
 		var hid: String = held[i]
 		if hid == "":
 			continue
-		var badge := "CHARM" if is_charm else "SLOT %s" % ("Q" if i == 0 else "E")
+		var badge := "CHARM" if is_charm else "SLOT %s" % UiKit.prompt_key("ability_1" if i == 0 else "ability_2")
 		var card := _make_card(hid, badge)
+		if not is_charm:
+			_slot_badges.append([card.get_child(0).get_child(0), i])
 		card.pressed.connect(_finish.bind(new_id, i))
 		row.add_child(card)
 		_cards.append(card)
 	var back := UiKit.button("BACK", NeonPalette.CYAN)
+	_back_btn = back
+	_relabel()
 	back.pressed.connect(_show_offers)
 	box.add_child(back)
+	_foot.append(back)
 	_focus_first.call_deferred()
+
+
+## Rewrites the device-dependent prompts (SKIP / BACK badges, ability slot keys) for the current device.
+func _relabel(_dev := "") -> void:
+	if _skip_btn != null:
+		_skip_btn.text = "SKIP  %s" % UiKit.prompt_badge("ui_cancel")
+	if _back_btn != null:
+		_back_btn.text = "BACK  %s" % UiKit.prompt_badge("ui_cancel")
+	for sb in _slot_badges:
+		(sb[0] as Label).text = "SLOT %s" % UiKit.prompt_key("ability_1" if sb[1] == 0 else "ability_2")
 
 
 func _finish(id: String, replace_index: int) -> void:
@@ -146,15 +179,50 @@ func _finish(id: String, replace_index: int) -> void:
 
 func _focus_first() -> void:
 	if not _cards.is_empty() and is_inside_tree():
+		_wire_focus()
 		_cards[0].grab_focus()
 
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo:
-		var n: int = event.physical_keycode - KEY_1
-		if n >= 0 and n < _cards.size():
+## Explicit d-pad / stick routes: cards left-right, cards down to the footer, footer up to the card above,
+## footer buttons left-right (the engine's geometric guess jumps from a card straight to SKIP).
+func _wire_focus() -> void:
+	for i in _cards.size():
+		var c := _cards[i]
+		if i > 0:
+			c.focus_neighbor_left = c.get_path_to(_cards[i - 1])
+		else:
+			c.focus_neighbor_left = c.get_path_to(c)
+		if i < _cards.size() - 1:
+			c.focus_neighbor_right = c.get_path_to(_cards[i + 1])
+		else:
+			c.focus_neighbor_right = c.get_path_to(c)
+		c.focus_neighbor_top = c.get_path_to(c)
+		if not _foot.is_empty():
+			c.focus_neighbor_bottom = c.get_path_to(_foot[mini(i, _foot.size() - 1)])
+	for j in _foot.size():
+		var f := _foot[j]
+		f.focus_neighbor_left = f.get_path_to(_foot[maxi(j - 1, 0)])
+		f.focus_neighbor_right = f.get_path_to(_foot[mini(j + 1, _foot.size() - 1)])
+		f.focus_neighbor_bottom = f.get_path_to(f)
+		if not _cards.is_empty():
+			f.focus_neighbor_top = f.get_path_to(_cards[mini(j, _cards.size() - 1)])
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _done:
+		return
+	for n in mini(3, _cards.size()):
+		if event.is_action_pressed("pick_%d" % (n + 1)):
 			_cards[n].grab_focus()
 			_cards[n].pressed.emit()
+			get_viewport().set_input_as_handled()
+			return
+	if event.is_action_pressed("ui_cancel"):
+		if _in_replace:
+			_show_offers()
+			get_viewport().set_input_as_handled()
+		elif _can_skip:
+			_finish("", -1)
 			get_viewport().set_input_as_handled()
 
 

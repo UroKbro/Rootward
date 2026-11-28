@@ -21,6 +21,7 @@ const ProjectilesScript := preload("res://scripts/projectiles.gd")
 const MobGen := preload("res://scripts/world/mobgen.gd")
 const EndScreen := preload("res://scripts/ui/end_screen.gd")
 const UiKit := preload("res://scripts/ui/ui_kit.gd")
+const Inputs := preload("res://scripts/input_setup.gd")
 const GameState := preload("res://scripts/game_state.gd")
 const BossScript := preload("res://scripts/boss.gd")
 const WeaponsScript := preload("res://scripts/weapons.gd")
@@ -70,6 +71,9 @@ var _pick_pending := false ## boss died and an ability pick is still to come: th
 var melee_active := false
 var _dmg_carry := 0.0
 var _gfx_page: Control
+var _menu_hint: Label
+var _sens_label: Label
+var _rumble_btn: Button
 var _loadout_box: VBoxContainer
 var _tab_gfx: Button
 var _tab_loadout: Button
@@ -134,6 +138,10 @@ func _ready() -> void:
 	UiKit.apply_theme()
 	_build_ui()
 	Graphics.changed.connect(_on_graphics_changed)
+	var isetup := get_node_or_null("/root/InputSetup")
+	if isetup != null:
+		isetup.device_changed.connect(_on_device_changed)
+	get_viewport().size_changed.connect(_on_graphics_changed)
 	_on_graphics_changed()
 	_update_objective()
 	hud.show_banner(Game.floor_name(Game.floor_index), NeonPalette.YELLOW)
@@ -419,7 +427,9 @@ func _build_enemies() -> void:
 	enemies.setup(player, open_cells, CELL, count, hash([Game.run_seed, Game.floor_index, "mobs"]), roster)
 	enemies.killed.connect(_on_enemy_killed)
 	player.died.connect(_on_player_died)
-	player.damaged.connect(func(_a): _flash = 0.6)
+	player.damaged.connect(func(_a):
+		_flash = 0.6
+		Inputs.rumble(0.3, 0.6, 0.22))
 
 
 func _on_enemy_killed(pos: Vector3, col: Color, points: int, family: String) -> void:
@@ -532,6 +542,7 @@ func apply_damage(target: Object, amount: int, source_pos: Vector3) -> bool:
 	_dmg_carry = scaled["carry"]
 	amount = scaled["damage"]
 	if target == boss:
+		Inputs.rumble(0.0, 0.25, 0.08)
 		return boss.apply_damage(amount)
 	enemies.apply_damage(target, amount, source_pos)
 	return true
@@ -685,6 +696,7 @@ func _build_ui() -> void:
 	var note := UiKit.label("Presets change sharpness and effects,\nnever the art style.", 16, NeonPalette.CREAM)
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_gfx_page.add_child(note)
+	_build_input_settings(_gfx_page)
 	_loadout_box = VBoxContainer.new()
 	_loadout_box.add_theme_constant_override("separation", 2)
 	_loadout_box.visible = false
@@ -696,11 +708,58 @@ func _build_ui() -> void:
 	var quit := UiKit.button("MAIN MENU", NeonPalette.CYAN)
 	quit.pressed.connect(func(): Game.goto_menu())
 	box.add_child(quit)
+	_menu_hint = UiKit.label("", 16, NeonPalette.VIOLET)
+	_menu_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_menu_hint)
 
 	# Screenshot-only overlay showing the UI kit.
 	kit_demo = _build_kit_demo()
 	kit_demo.visible = false
 	ui_layer.add_child(kit_demo)
+
+
+## Look sensitivity (- / +) and the rumble toggle, under the graphics presets. Saved with them.
+func _build_input_settings(page: VBoxContainer) -> void:
+	var il := UiKit.label("CONTROLS", 16, NeonPalette.VIOLET)
+	il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	page.add_child(il)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	page.add_child(row)
+	var minus := UiKit.button("-")
+	minus.name = "SensDown"
+	minus.custom_minimum_size = Vector2(56, 40)
+	minus.pressed.connect(func(): _bump_sensitivity(-Graphics.SENS_STEP))
+	row.add_child(minus)
+	_sens_label = UiKit.label("", 16, NeonPalette.CREAM)
+	_sens_label.custom_minimum_size = Vector2(176, 0)
+	_sens_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_sens_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(_sens_label)
+	var plus := UiKit.button("+")
+	plus.name = "SensUp"
+	plus.custom_minimum_size = Vector2(56, 40)
+	plus.pressed.connect(func(): _bump_sensitivity(Graphics.SENS_STEP))
+	row.add_child(plus)
+	_rumble_btn = UiKit.button("")
+	_rumble_btn.name = "Rumble"
+	_rumble_btn.custom_minimum_size = Vector2(0, 40)
+	_rumble_btn.pressed.connect(func():
+		Graphics.set_rumble(not Graphics.rumble)
+		_refresh_input_settings())
+	page.add_child(_rumble_btn)
+	_refresh_input_settings()
+
+
+func _bump_sensitivity(step: float) -> void:
+	Graphics.set_sensitivity(Graphics.sensitivity + step)
+	_refresh_input_settings()
+
+
+func _refresh_input_settings() -> void:
+	_sens_label.text = "SENSITIVITY %.2f" % Graphics.sensitivity
+	_rumble_btn.text = "RUMBLE  %s" % ("ON" if Graphics.rumble else "OFF")
 
 
 func _build_kit_demo() -> Control:
@@ -828,11 +887,21 @@ func _show_end_screen(result: Dictionary) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if player == null or _over or pick_open:
 		return
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.physical_keycode == KEY_ESCAPE:
-			_toggle_menu()
+	if event.is_action_pressed("pause") or (menu.visible and event.is_action_pressed("ui_cancel")):
+		_toggle_menu()
 	elif event is InputEventMouseButton and event.pressed and not menu.visible:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _on_device_changed(_dev: String) -> void:
+	if menu != null and menu.visible:
+		_menu_hint.text = _menu_hint_text()
+
+
+func _menu_hint_text() -> String:
+	var a := UiKit.prompt_badge("ui_cancel")
+	var b := UiKit.prompt_badge("pause")
+	return "%s CLOSE" % a if a == b else "%s OR %s CLOSE" % [a, b]
 
 
 func _toggle_menu() -> void:
@@ -842,12 +911,15 @@ func _toggle_menu() -> void:
 	_set_paused(menu.visible)
 	if menu.visible:
 		_show_tab("graphics")
+		_menu_hint.text = _menu_hint_text()
 		(menu.find_child("Resume", true, false) as Control).grab_focus()
 
 
 ## Freezes (or resumes) the whole floor: player input, weapons, abilities, enemies, bolts, boss.
 func _set_paused(paused: bool) -> void:
 	player.input_enabled = not paused
+	if not paused:
+		player.swallow_until_release()
 	weapons.active = not paused
 	abilities.active = not paused
 	enemies.active = not paused
@@ -962,8 +1034,17 @@ func _push_lights_to_shader() -> void:
 	raycast_mat.set_shader_parameter("light_count", n if spill else 0)
 
 
-func _on_graphics_changed() -> void:
+## The pixel grid at the window's aspect: the preset's height, width follows the window so pixels stay square.
+func _pixel_res() -> Vector2:
 	var res := Graphics.effective_raycast_res()
+	var vs := get_viewport().get_visible_rect().size
+	if vs.y > 0.0:
+		res.x = roundf(res.y * vs.x / vs.y)
+	return res
+
+
+func _on_graphics_changed() -> void:
+	var res := _pixel_res()
 	raycast_mat.set_shader_parameter("pixel_res", res)
 	# The shared post filter owns palette + dithering; the raycaster just snaps to the same grid.
 	raycast_mat.set_shader_parameter("color_levels", 255.0)
@@ -1132,6 +1213,102 @@ func _smoke_upgrades() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
+## One simulated gamepad tap (press + release) through the real input path.
+func _pad_tap(button: JoyButton) -> void:
+	for down in [true, false]:
+		var ev := InputEventJoypadButton.new()
+		ev.button_index = button
+		ev.pressed = down
+		Input.parse_input_event(ev)
+		await get_tree().process_frame
+		await get_tree().process_frame
+
+
+## Gamepad focus + back handling through simulated joypad events (prints SMOKE lines).
+func _smoke_pad() -> void:
+	Inputs.last_device = "joypad"
+	# Pause menu: Start opens it with focus on RESUME, d-pad moves focus, B closes.
+	await _pad_tap(JOY_BUTTON_START)
+	var f1 := get_viewport().gui_get_focus_owner()
+	print("SMOKE pad pause open ", menu.visible, " focus ", f1.name if f1 else "none", " (expect true Resume)")
+	await _pad_tap(JOY_BUTTON_DPAD_UP)
+	var f2 := get_viewport().gui_get_focus_owner()
+	print("SMOKE pad dpad up moved focus ", f2 != f1 and f2 != null, " to ", f2.name if f2 else "none")
+	await _pad_tap(JOY_BUTTON_B)
+	print("SMOKE pad B closes menu ", not menu.visible, " (expect true)")
+	# B held through the close must not dash; a fresh press after release still does.
+	await _pad_tap(JOY_BUTTON_START)
+	var dashes := [0]
+	var on_dash := func(): dashes[0] += 1
+	player.dashed.connect(on_dash)
+	var bev := InputEventJoypadButton.new()
+	bev.button_index = JOY_BUTTON_B
+	bev.pressed = true
+	Input.parse_input_event(bev)
+	for i in 12:
+		await get_tree().physics_frame
+	print("SMOKE pad B held through close: closed ", not menu.visible, " dashes ", dashes[0], " (expect true 0)")
+	bev = InputEventJoypadButton.new()
+	bev.button_index = JOY_BUTTON_B
+	bev.pressed = false
+	Input.parse_input_event(bev)
+	for i in 6:
+		await get_tree().process_frame
+	bev = InputEventJoypadButton.new()
+	bev.button_index = JOY_BUTTON_B
+	bev.pressed = true
+	Input.parse_input_event(bev)
+	for i in 6:
+		await get_tree().physics_frame
+	print("SMOKE pad B after release dashes ", dashes[0], " (expect 1)")
+	bev = InputEventJoypadButton.new()
+	bev.button_index = JOY_BUTTON_B
+	bev.pressed = false
+	Input.parse_input_event(bev)
+	await get_tree().process_frame
+	player.dashed.disconnect(on_dash)
+	# Ability pick with full slots: A on a card asks what to replace, B goes back, B again skips.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	Game.loadout.abilities = ["undo", "defrag"]
+	pick_open = true
+	_set_paused(true)
+	pick_screen = _make_pick_screen("ability", rng)
+	var res := []
+	pick_screen.finished.connect(func(id: String, idx: int): res.append([id, idx]))
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var c0: Control = get_viewport().gui_get_focus_owner()
+	print("SMOKE pad pick focus on first card ", c0 == pick_screen._cards[0])
+	await _pad_tap(JOY_BUTTON_DPAD_RIGHT)
+	print("SMOKE pad pick dpad right to card 2 ", get_viewport().gui_get_focus_owner() == pick_screen._cards[1])
+	await _pad_tap(JOY_BUTTON_A)
+	await get_tree().process_frame
+	print("SMOKE pad pick A opens replace ", pick_screen._in_replace)
+	await _pad_tap(JOY_BUTTON_B)
+	await get_tree().process_frame
+	print("SMOKE pad pick B backs out ", not pick_screen._in_replace, " done ", res.size())
+	await _pad_tap(JOY_BUTTON_B)
+	print("SMOKE pad pick B skips ", res, " (expect [[\"\", -1]])")
+	pick_screen.queue_free()
+	pick_screen = null
+	pick_open = false
+	# Aim assist: crosshair on an enemy -> true, empty wall -> false.
+	var fwd: Vector3 = -player.camera.global_transform.basis.z
+	var mob := _smoke_mob(player.global_position + fwd * 5.0)
+	player.look_at_point(mob.global_position + Vector3(0, 0.8, 0))
+	print("SMOKE aim assist on enemy ", weapons.crosshair_on_target(), " scale ", Inputs.assist_scale(true, "joypad"))
+	enemies.clear_all()
+	print("SMOKE aim assist off enemy ", weapons.crosshair_on_target(), " (expect false)")
+	Game.loadout = Loadout.new()
+	player.apply_loadout()
+	player.input_enabled = false
+	enemies.active = false
+	projectiles.active = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	Inputs.last_device = "keyboard"
+
+
 func _run_screenshots(_dir: String) -> void:
 	player.input_enabled = false
 	player.invuln = 99999.0
@@ -1161,6 +1338,10 @@ func _run_screenshots(_dir: String) -> void:
 		["upgrade_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["replace_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["ability_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["pad_hud", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["pad_pause", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["pad_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["aspect_4x3", "Medium", 0, 1.0, spawn_pos, spawn_look],
 	]
 	if is_boss_floor:
 		var bv := _boss_view()
@@ -1188,7 +1369,14 @@ func _run_screenshots(_dir: String) -> void:
 			else int(floor_data.get("theme", 0))
 		raycast_mat.set_shader_parameter("theme", theme)
 		kit_demo.visible = s[0] == "ui_kit"
-		menu.visible = s[0] == "pause_menu" or s[0] == "loadout_tab"
+		Inputs.last_device = "joypad" if String(s[0]).begins_with("pad_") else "keyboard"
+		if s[0] == "aspect_4x3":
+			get_window().size = Vector2i(1024, 768)
+			for i in 10:
+				await get_tree().process_frame
+		menu.visible = s[0] == "pause_menu" or s[0] == "loadout_tab" or s[0] == "pad_pause" or s[0] == "aspect_4x3"
+		if menu.visible:
+			_menu_hint.text = _menu_hint_text()
 		if menu.visible:
 			_show_tab("loadout" if s[0] == "loadout_tab" else "graphics")
 		if menu.visible:
@@ -1215,12 +1403,12 @@ func _run_screenshots(_dir: String) -> void:
 			_debug_loadout()
 		if s[0] == "hud_slots":
 			abilities.debug_set_cooldowns(0.0, 0.6)
-		if s[0] == "upgrade_pick" or s[0] == "ability_pick" or s[0] == "replace_pick":
+		if s[0] == "upgrade_pick" or s[0] == "ability_pick" or s[0] == "replace_pick" or s[0] == "pad_pick":
 			var prng := RandomNumberGenerator.new()
 			prng.seed = hash([Game.run_seed, Game.floor_index, "shot_" + String(s[0])])
-			if s[0] == "ability_pick":
+			if s[0] == "ability_pick" or s[0] == "pad_pick":
 				Game.loadout.abilities = ["undo", "defrag"]
-			pick_screen = _make_pick_screen("ability" if s[0] == "ability_pick" else "floor", prng)
+			pick_screen = _make_pick_screen("ability" if s[0] in ["ability_pick", "pad_pick"] else "floor", prng)
 			if s[0] == "replace_pick":
 				pick_screen._show_replace("static")
 		_t = s[3]
@@ -1263,6 +1451,14 @@ func _run_screenshots(_dir: String) -> void:
 		if pick_screen != null:
 			pick_screen.queue_free()
 			pick_screen = null
+		if s[0] == "aspect_4x3":
+			get_window().size = Vector2i(1280, 720)
+			menu.visible = false
+			for i in 10:
+				await get_tree().process_frame
+		if s[0] == "pad_pick":
+			Inputs.last_device = "keyboard"
+			await _smoke_pad()
 		if s[0] == "ability_pick":
 			await _smoke_upgrades()
 			Game.loadout = Loadout.new()

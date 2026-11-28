@@ -6,6 +6,7 @@ const NeonPalette := preload("res://scripts/palette.gd")
 const SlantStyleBox := preload("res://scripts/ui/slant_stylebox.gd")
 const KitButton := preload("res://scripts/ui/kit_button.gd")
 const KitTitle := preload("res://scripts/ui/kit_title.gd")
+const Inputs := preload("res://scripts/input_setup.gd")
 const PixelFont := preload("res://fonts/Silkscreen-Regular.ttf")
 
 const SIZES := [16, 24, 32, 48, 64]
@@ -51,11 +52,14 @@ static func bar_cells(width_px: int, fill: float, ghost: float, segment_every: i
 	return out
 
 
-## Keyboard labels for now; Task 10 adds controller glyphs.
+## Raw prompt label for an action on the last-used device: "SPACE" or "A" / "RT" (PlayStation pads: "X" / "R2").
+static func prompt_key(action_name: String) -> String:
+	return Inputs.current_label(action_name)
+
+
+## Bracketed prompt for an action on the last-used device: "[SPACE]" on keyboard, "[A]" / "[RT]" on a pad.
 static func prompt_badge(action_name: String) -> String:
-	const NAMES := {"jump": "SPACE", "dash": "SHIFT", "shoot": "CLICK", "pause": "ESC", "camera": "V",
-		"ui_accept": "ENTER", "ui_cancel": "ESC", "melee": "RIGHT CLICK", "ability_1": "Q", "ability_2": "E"}
-	return "[%s]" % NAMES.get(action_name, action_name.to_upper())
+	return "[%s]" % prompt_key(action_name)
 
 
 # ------------------------------------------------------------------ drawing

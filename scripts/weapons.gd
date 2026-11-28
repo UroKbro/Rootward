@@ -226,6 +226,13 @@ func _stop_effects() -> void:
 
 # ------------------------------------------------------------------ firing
 
+## True when the crosshair ray lands on an enemy or the boss (aim assist). One ray per call.
+func crosshair_on_target() -> bool:
+	var cam: Camera3D = _player.camera
+	var r: Dictionary = _world.ray_cast(cam.global_position, -cam.global_transform.basis.z, 60.0)
+	return r["target"] != null
+
+
 func _muzzle(cam: Camera3D) -> Vector3:
 	var b := cam.global_transform.basis
 	return cam.global_position - b.z * 0.9 + b.x * 0.28 - b.y * 0.22

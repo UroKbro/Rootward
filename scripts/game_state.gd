@@ -8,7 +8,6 @@ const Scanner := preload("res://scripts/world/scanner.gd")
 const Digest := preload("res://scripts/world/digest.gd")
 const Floorgen := preload("res://scripts/world/floorgen.gd")
 const Loadout := preload("res://scripts/upgrades/loadout.gd")
-const InputActions := preload("res://scripts/input_actions.gd")
 
 const MENU_SCENE := "res://scenes/boot.tscn"
 const LOADING_SCENE := "res://scenes/loading.tscn"
@@ -58,7 +57,6 @@ func _ready() -> void:
 			shots_dir = a.substr("--shots=".length())
 		elif a.begins_with("--floor="):
 			start_floor = maxi(0, int(a.substr("--floor=".length())))
-	InputActions.ensure()
 	load_recent()
 
 

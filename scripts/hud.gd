@@ -2,6 +2,7 @@ extends Control
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const UiKit := preload("res://scripts/ui/ui_kit.gd")
+const Inputs := preload("res://scripts/input_setup.gd")
 const Weapons := preload("res://scripts/weapons.gd")
 const W := preload("res://scripts/world/weapon_math.gd")
 const Defs := preload("res://scripts/upgrades/defs.gd")
@@ -259,9 +260,9 @@ func _process(delta: float) -> void:
 	_hp_text.text = "%d" % int(ceil(_player.health))
 	_hp_text.position = Vector2(24 + 84 * PX, bottom - 20 * PX)
 
-	_status.text = "%s  |  GFX %s  |  FPS %d  |  BEST x%d\nWASD MOVE  SPACE JUMP  SHIFT DASH  CLICK SHOOT  F MELEE  Q E ABILITY  1-4 WEAPON  V CAMERA  ESC MENU" % [
+	_status.text = "%s  |  GFX %s  |  FPS %d  |  BEST x%d\n%s" % [
 		"3RD PERSON" if _player.third_person else "1ST PERSON", Graphics.preset.to_upper(),
-		Engine.get_frames_per_second(), _shards.best_combo]
+		Engine.get_frames_per_second(), _shards.best_combo, Inputs.hint_text(Inputs.last_device, Inputs.pad_ps)]
 	queue_redraw()
 
 
@@ -461,11 +462,11 @@ func _draw_slots() -> void:
 	var y := size.y - 24.0 - 28.0 - SLOT
 	var x := size.x - 24.0 - 158.0 - SLOT_PITCH * 2.0 # room for the longest name (READ-ONLY) under the last slot
 	var mdef: Dictionary = Defs.MELEE[Game.loadout.melee]
-	_draw_slot(Vector2(x, y), "F", mdef["name"], mdef["icon"], mdef["color"], _weapons.melee_ratio(), 0.0, false, false)
+	_draw_slot(Vector2(x, y), UiKit.prompt_key("melee"), mdef["name"], mdef["icon"], mdef["color"], _weapons.melee_ratio(), 0.0, false, false)
 	for i in 2:
 		var id: String = Game.loadout.abilities[i]
 		var o := Vector2(x + SLOT_PITCH * (i + 1), y)
-		var key := "Q" if i == 0 else "E"
+		var key := UiKit.prompt_key("ability_1" if i == 0 else "ability_2")
 		if id == "":
 			_draw_slot(o, key, "EMPTY", [], Color("#7b2cbf"), 0.0, 0.0, true, false)
 		elif _abilities == null:
@@ -507,9 +508,10 @@ func _draw_slot(o: Vector2, key: String, label: String, icon: Array, col: Color,
 	draw_rect(Rect2(o + Vector2(SLOT - 4, 0), Vector2(4, SLOT)), edge)
 	# Key badge + name under the slot.
 	var by := o.y + SLOT + 6.0
-	draw_rect(Rect2(Vector2(o.x, by), Vector2(24, 24)), NeonPalette.CREAM if not empty else Color("#4b1d7a"))
+	var kw := maxf(24.0, font.get_string_size(key, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x + 10.0)
+	draw_rect(Rect2(Vector2(o.x, by), Vector2(kw, 24)), NeonPalette.CREAM if not empty else Color("#4b1d7a"))
 	draw_string(font, Vector2(o.x + 5, by + 19), key, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, NeonPalette.NIGHT)
-	var lp := Vector2(o.x + 30, by + 19)
+	var lp := Vector2(o.x + kw + 6.0, by + 19)
 	for d in [Vector2(2, 0), Vector2(-2, 0), Vector2(0, 2), Vector2(0, -2)]:
 		draw_string(font, lp + d, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, NeonPalette.NIGHT)
 	draw_string(font, lp, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, col if not empty else Color("#7b2cbf"))

@@ -11,13 +11,13 @@ static func build(box: VBoxContainer, lo) -> void:
 	for c in box.get_children():
 		box.remove_child(c)
 		c.queue_free()
-	_header(box, "MELEE  F / RIGHT CLICK")
+	_header(box, "MELEE  %s" % UiKit.prompt_badge("melee"))
 	var m: Dictionary = Defs.MELEE[lo.melee]
 	_row(box, m["name"], m["line"], m["color"])
 	_header(box, "ABILITIES")
 	for i in 2:
 		var id: String = lo.abilities[i]
-		var key := "Q" if i == 0 else "E"
+		var key := UiKit.prompt_key("ability_1" if i == 0 else "ability_2")
 		if id == "":
 			_row(box, "%s  EMPTY" % key, "BEAT A BOSS TO GET ONE", Color("#7b2cbf"))
 		else:

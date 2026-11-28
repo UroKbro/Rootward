@@ -87,3 +87,32 @@ boss waits. Each folder = a different run. Same folder = same layout (seeded by 
 - Per-stage scoring: results card after each floor: style points (rank/combo), clear time with par-time
   bonus, kills, shards, no-hit bonus, melee bonus, secrets; letter grade per stage and a run total.
 - A cool animated start screen and cool animated loading screens (story/lore between floors).
+
+## Added by NK (Nov 28, 12:15 PM): HUD redesign, 3D mobs, faster pace
+- NK supplied a reference HUD mock (docs/reference/hud_reference.png). Match its layout and density in our
+  own pixel style:
+  - Top-left: STAGE panel (stage x/y, folder name, run timer mm:ss.cc, threat line, enemy level, progress
+    bar) and an OBJECTIVES panel under it with checkboxes.
+  - Top-centre: compact ITEMS bar (icons with stack counts) plus a [TAB] BUILD badge.
+  - Top-right: SCORE with $ and shard counters, and under it a STYLE panel showing rank letter, rank
+    name, points, a "stale" multiplier and a scrolling feed of style events (+VOID DASH +30 ...).
+  - Bottom-left: weapon line "N // NAME // MODE  charge%" with a status tag, a row of 4 small weapon
+    chips, and an HP panel (heart, HP / max + shield, segmented bar, dash pips, [SHIFT] DASH).
+  - Bottom-right: COMBAT SKILLS row of square slots F / Q / E / R with key badges and short names, and a
+    HIDE HUD toggle.
+- Remove the controls hint text from the top-left (it moves to a CONTROLS page in the pause menu).
+- The inventory/loadout UI must be smaller and more compact.
+- Mobs become real 3D: chunky low-poly/voxel bodies built from toon primitives per family (no flat
+  billboards), with health bars above them, in the same palette.
+- Faster paced runs: quicker movement and combat, a visible run timer, style ranks that reward variety.
+- The top style rank uses our own name (not another game's name or trademark).
+
+## Added by NK (Nov 28, 12:14 PM): arsenal expansion design (planned)
+NK's design document, kept verbatim in docs/reference/arsenal_design.md. Summary: rarity-tiered stacking
+items (Kinetic Coil, Vampiric Siphon, Arc-Welder Capacitor, Ricochet Coin, Singularity Core, Glass
+Overdrive); charms with notch costs on a 6-notch grid (Parry Resonator, Slam Storage Boots, Overheated
+Barrel, Blood-Fueled Engine); Q/E/R ability slots (Whiplash Grapple, Phase Blink, Mag-Mine, Stasis
+Prism, Orbital Rail-Strike, Overclock Stim); talent tree branches Mobility / Style & Economy / Survival;
+a Floor Forge where Gold Scrap ($) buys weapon upgrades (Alt-Fire Core, Elemental Chamber, Capacity &
+Venting); a live Loadout / Charm Grid / Item Shop screen. How it merges with the built system is an open
+decision for NK (see plan Task 14).
