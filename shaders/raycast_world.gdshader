@@ -15,7 +15,7 @@ uniform float wall_height = 3.0;
 uniform vec2 pixel_res = vec2(480.0, 270.0);
 uniform float color_levels = 10.0;
 uniform float dither_amount = 1.0;
-uniform vec3 fog_color : source_color = vec3(0.05, 0.03, 0.08);
+uniform vec3 fog_color : source_color = vec3(0.08, 0.03, 0.13);
 uniform float fog_density = 0.035;
 
 // Light spill: modern-layer lights tinting raycast surfaces.
@@ -53,42 +53,43 @@ int wall_at(ivec2 c) {
 vec3 wall_albedo(int id, vec2 uv, ivec2 cell) {
 	float n = hash12(vec2(cell) * 7.13 + floor(uv * 16.0));
 	if (id == 2) {
-		// Riveted metal panels.
+		// Cyan circuit panels with bright seams.
 		vec2 g = fract(uv * vec2(2.0, 2.0));
-		float seam = step(0.04, g.x) * step(0.04, g.y);
-		float rivet = 1.0 - step(0.035, length(g - vec2(0.12, 0.12)));
-		vec3 c = mix(vec3(0.18, 0.22, 0.26), vec3(0.30, 0.34, 0.38), n * 0.5);
-		return c * (0.55 + 0.45 * seam) + rivet * 0.25;
+		float seam = step(0.05, g.x) * step(0.05, g.y);
+		float rivet = 1.0 - step(0.05, length(g - vec2(0.15, 0.15)));
+		vec3 c = mix(vec3(0.07, 0.23, 0.42), vec3(0.10, 0.35, 0.55), n * 0.5);
+		return mix(vec3(0.10, 0.83, 1.0), c, seam) + rivet * vec3(1.0, 0.82, 0.25);
 	} else if (id == 3) {
-		// "Data" wall: glowing glyph rows, a nod to files.
+		// "Data" wall: lime glyph rows on deep purple, a nod to files.
 		vec2 g = floor(uv * vec2(12.0, 18.0));
-		float on = step(0.62, hash12(g + vec2(cell) * 3.1));
+		float on = step(0.6, hash12(g + vec2(cell) * 3.1));
 		float row_gap = step(0.25, fract(uv.y * 18.0));
-		vec3 base = vec3(0.06, 0.08, 0.10);
-		return base + on * row_gap * vec3(0.10, 0.55, 0.45);
+		vec3 base = vec3(0.16, 0.06, 0.27);
+		return mix(base, vec3(0.72, 1.0, 0.24), on * row_gap);
 	}
-	// Default: brick.
+	// Default: hot-pink bricks with violet mortar.
 	vec2 b = uv * vec2(4.0, 8.0);
 	b.x += step(1.0, mod(floor(b.y), 2.0)) * 0.5;
 	vec2 f = fract(b);
-	float mortar = step(0.06, f.x) * step(0.10, f.y);
-	vec3 brick = mix(vec3(0.42, 0.16, 0.12), vec3(0.55, 0.24, 0.16), hash12(floor(b) + vec2(cell) * 5.0));
-	return mix(vec3(0.22, 0.20, 0.19), brick, mortar) * (0.85 + 0.15 * n);
+	float mortar = step(0.07, f.x) * step(0.12, f.y);
+	float pick = hash12(floor(b) + vec2(cell) * 5.0);
+	vec3 brick = pick > 0.85 ? vec3(1.0, 0.62, 0.11) : mix(vec3(0.85, 0.15, 0.50), vec3(1.0, 0.18, 0.53), pick);
+	return mix(vec3(0.29, 0.11, 0.48), brick, mortar);
 }
 
 vec3 floor_albedo(vec2 p) {
 	vec2 tile = floor(p / 1.5);
 	float checker = mod(tile.x + tile.y, 2.0);
 	vec2 f = fract(p / 1.5);
-	float grout = step(0.04, f.x) * step(0.04, f.y);
-	vec3 c = mix(vec3(0.16, 0.15, 0.17), vec3(0.22, 0.20, 0.23), checker);
-	return c * (0.6 + 0.4 * grout);
+	float grout = step(0.05, f.x) * step(0.05, f.y);
+	vec3 c = mix(vec3(0.29, 0.11, 0.48), vec3(0.48, 0.17, 0.75), checker);
+	return mix(vec3(0.77, 0.23, 1.0), c, grout);
 }
 
 vec3 ceiling_albedo(vec2 p) {
 	vec2 f = fract(p / cell_size);
 	float beam = 1.0 - step(0.08, f.x) * step(0.08, f.y);
-	return mix(vec3(0.07, 0.06, 0.09), vec3(0.14, 0.12, 0.15), beam);
+	return mix(vec3(0.08, 0.03, 0.13), vec3(0.07, 0.23, 0.42), beam);
 }
 
 vec3 spill(vec3 pos, vec3 nrm) {
@@ -101,7 +102,7 @@ vec3 spill(vec3 pos, vec3 nrm) {
 		float d = length(to_l);
 		float range = light_pos_range[i].w;
 		if (d < range) {
-			float att = pow(1.0 - d / range, 2.0);
+			float att = floor(pow(1.0 - d / range, 2.0) * 4.0 + 0.5) / 4.0; // stepped bands, retro
 			float lambert = max(dot(nrm, to_l / max(d, 1e-4)), 0.0);
 			acc += light_color_energy[i].rgb * light_color_energy[i].a * att * lambert;
 		}
@@ -189,8 +190,8 @@ void fragment() {
 	vec3 hit = ro + rd * s;
 
 	// Old-school lighting: flat ambient + distance falloff, then modern light spill.
-	float dist_shade = clamp(1.25 - s * 0.035, 0.25, 1.0);
-	vec3 col = albedo * side_shade * dist_shade * 0.9;
+	float dist_shade = clamp(1.3 - s * 0.03, 0.35, 1.0);
+	vec3 col = albedo * side_shade * dist_shade;
 	col += albedo * spill(hit, nrm);
 	col = mix(fog_color, col, exp(-s * fog_density));
 
