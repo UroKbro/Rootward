@@ -1,4 +1,6 @@
 extends CharacterBody3D
+
+const NeonPalette := preload("res://scripts/palette.gd")
 ## Player: momentum movement, jump, dash, mouse look, and a first/third-person camera (V).
 ## M1 adds the full move set (slide, double jump, wall-kick, coyote time).
 
@@ -25,6 +27,54 @@ var _bob_t := 0.0
 var input_enabled := true
 
 signal dashed
+signal damaged(amount: int)
+signal died
+signal fired(hit: bool)
+
+const MAX_HEALTH := 100
+const MAX_SHIELD := 60
+const SHIELD_REGEN_DELAY := 3.0
+const SHIELD_REGEN_RATE := 20.0 # per second
+const FIRE_COOLDOWN := 0.22
+
+var health := float(MAX_HEALTH)
+var shield := float(MAX_SHIELD)
+var _since_hit := 99.0
+var _fire_timer := 0.0
+var invuln := 0.0
+## Set by the sandbox: a Callable(origin, dir) -> bool that applies a shot and says if it hit.
+var shoot_handler: Callable
+
+
+func take_damage(amount: int) -> void:
+	if invuln > 0.0 or health <= 0.0:
+		return
+	_since_hit = 0.0
+	invuln = 0.35
+	var to_shield := minf(shield, amount)
+	shield -= to_shield
+	health -= amount - to_shield
+	damaged.emit(amount)
+	if health <= 0.0:
+		health = 0.0
+		died.emit()
+
+
+func revive() -> void:
+	health = MAX_HEALTH
+	shield = MAX_SHIELD
+	invuln = 1.5
+
+
+func _try_fire() -> void:
+	if _fire_timer > 0.0 or not shoot_handler.is_valid():
+		return
+	_fire_timer = FIRE_COOLDOWN
+	var origin := camera.global_position
+	var dir := -camera.global_transform.basis.z
+	var hit: bool = shoot_handler.call(origin, dir)
+	camera.fov -= 3.0 # tiny recoil punch, eased back by the FOV lerp
+	fired.emit(hit)
 
 
 ## 0.0 right after a dash, 1.0 when the dash is ready again (for the HUD meter).
@@ -129,6 +179,13 @@ func look_at_point(target: Vector3) -> void:
 
 func _physics_process(delta: float) -> void:
 	_dash_timer = maxf(_dash_timer - delta, 0.0)
+	_fire_timer = maxf(_fire_timer - delta, 0.0)
+	invuln = maxf(invuln - delta, 0.0)
+	_since_hit += delta
+	if _since_hit > SHIELD_REGEN_DELAY:
+		shield = minf(MAX_SHIELD, shield + SHIELD_REGEN_RATE * delta)
+	if input_enabled and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		_try_fire()
 
 	var wish := Vector3.ZERO
 	if input_enabled:

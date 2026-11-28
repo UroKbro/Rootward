@@ -1,4 +1,6 @@
 extends Node3D
+
+const NeonPalette := preload("res://scripts/palette.gd")
 ## Sandbox (M0 + M0.5): hybrid renderer in one retro "Neon Arcade" art style,
 ## plus the first taste of the loop: collect data shards, chain combos, chase score.
 ## - The level is a grid drawn by the raycast shader, which writes depth.
@@ -14,6 +16,8 @@ const PlayerScript := preload("res://scripts/player.gd")
 const PixelShader := preload("res://shaders/pixel_palette.gdshader")
 const HudScript := preload("res://scripts/hud.gd")
 const ShardsScript := preload("res://scripts/shards.gd")
+const EnemiesScript := preload("res://scripts/enemies.gd")
+const PixelFont := preload("res://fonts/Silkscreen-Regular.ttf")
 
 const CELL := 3.0
 const WALL_H := 3.0
@@ -47,6 +51,8 @@ var hud: Control
 var menu: Control
 var pixel_mat: ShaderMaterial
 var shards: Node3D
+var enemies: Node3D
+const SPAWN_POS := Vector3(24.0, 0.05, 40.5)
 var _t := 0.0
 var _flash := 0.0
 var _anim_paused := false
@@ -59,6 +65,8 @@ func _ready() -> void:
 	_build_modern_layer()
 	_build_player()
 	_build_shards()
+	_build_enemies()
+	_apply_pixel_font()
 	_build_ui()
 	Graphics.changed.connect(_on_graphics_changed)
 	_on_graphics_changed()
@@ -251,6 +259,63 @@ func _build_shards() -> void:
 	shards.setup(player, open_cells, CELL)
 
 
+func _build_enemies() -> void:
+	var open_cells: Array[Vector2i] = []
+	for z in MAP.size():
+		for x in MAP[z].length():
+			if MAP[z][x] == ".":
+				open_cells.append(Vector2i(x, z))
+	enemies = Node3D.new()
+	enemies.set_script(EnemiesScript)
+	enemies.name = "Glitches"
+	add_child(enemies)
+	enemies.setup(player, open_cells, CELL)
+	enemies.killed.connect(func(pos: Vector3, col: Color):
+		shards.register(pos, col, 25, "GLITCH POP")
+		_flash = 1.0)
+	player.shoot_handler = _shoot
+	player.died.connect(_on_player_died)
+	player.damaged.connect(func(_a): _flash = 0.6)
+
+
+## Hitscan: walls (level collision) stop the shot, then the nearest glitch along the ray takes it.
+func _shoot(origin: Vector3, dir: Vector3) -> bool:
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * 80.0, 1, [player.get_rid()])
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	var wall_dist := 80.0
+	if hit:
+		wall_dist = origin.distance_to(hit.position)
+	return enemies.shoot(origin, dir, wall_dist)
+
+
+func _on_player_died() -> void:
+	hud.show_banner("CORRUPTED", NeonPalette.HOT_PINK)
+	enemies.active = false
+	player.input_enabled = false
+	await get_tree().create_timer(1.6).timeout
+	enemies.clear_all()
+	shards.reset_run()
+	player.global_position = SPAWN_POS
+	player.velocity = Vector3.ZERO
+	player.revive()
+	player.input_enabled = not menu.visible
+	enemies.active = true
+	hud.show_banner("REBOOTED", NeonPalette.MINT)
+
+
+## Silkscreen (OFL pixel font) as the default UI font, with smoothing off so it stays crisp.
+func _apply_pixel_font() -> void:
+	var font: FontFile = PixelFont.duplicate()
+	font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
+	font.hinting = TextServer.HINTING_NONE
+	font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	# The default theme reaches every Control, including ones under CanvasLayers.
+	var theme := ThemeDB.get_default_theme()
+	theme.default_font = font
+	theme.default_font_size = 16
+	ThemeDB.fallback_font = font
+
+
 func _build_ui() -> void:
 	# Layer 0: the shared pixel + palette filter over the whole 3D view.
 	var post_layer := CanvasLayer.new()
@@ -275,7 +340,7 @@ func _build_ui() -> void:
 	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui_layer.add_child(hud)
-	hud.setup(player, shards)
+	hud.setup(player, shards, enemies)
 	shards.collected.connect(_on_shard_collected)
 
 	menu = PanelContainer.new()
@@ -295,7 +360,7 @@ func _build_ui() -> void:
 	var title := Label.new()
 	title.text = "GRAPHICS"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 28)
+	title.add_theme_font_size_override("font_size", 32)
 	title.add_theme_color_override("font_color", NeonPalette.YELLOW)
 	box.add_child(title)
 	var row := HBoxContainer.new()
@@ -436,13 +501,17 @@ func _run_screenshots(dir: String) -> void:
 		["high_spawn", "High", 0, 1.0, Vector3(24, 0.05, 40.5), Vector3(24, 1.6, 19.5)],
 		["occlusion_in_front", "High", 0, 2.6, Vector3(24, 0.05, 30.0), Vector3(24, 1.6, 19.5)],
 		["occlusion_half_hidden", "High", 0, 6.33, Vector3(24, 0.05, 30.0), Vector3(24, 1.6, 19.5)],
-		["combo_hud", "Medium", 4, 4.0, Vector3(6, 0.05, 6), Vector3(30, 1.4, 25)],
+		["combo_hud", "Medium", 6, 4.0, Vector3(6, 0.05, 6), Vector3(30, 1.4, 25)],
 		["third_person", "Medium", 0, 4.0, Vector3(24, 0.05, 36), Vector3(24, 1.2, 19.5)],
 	]
 	for s in shots:
 		Graphics.set_preset(s[1])
 		for i in s[2]:
 			shards.debug_collect_one()
+		if s[0] == "combo_hud":
+			player.invuln = 0.0
+			player.take_damage(85)
+			enemies.active = false
 		if s[0] == "third_person" and not player.third_person:
 			player.toggle_view()
 		_t = s[3]

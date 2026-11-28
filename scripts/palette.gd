@@ -1,4 +1,4 @@
-class_name NeonPalette
+## Loaded with: const NeonPalette := preload("res://scripts/palette.gd")
 ## "Neon Arcade": Rootward's palette. Deep purple shadows so the hot colors pop.
 ## Every pixel on screen is snapped to one of these by shaders/pixel_palette.gdshader.
 

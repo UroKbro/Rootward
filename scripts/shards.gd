@@ -1,10 +1,14 @@
 extends Node3D
+
+const NeonPalette := preload("res://scripts/palette.gd")
 ## The first dopamine loop: data shards scattered through the floor.
 ## Grab one, then grab the next before the combo timer drains to multiply the points.
 ## Each pickup: pixel burst, screen flash, a blip that climbs in pitch with the combo.
 
 signal collected(pos: Vector3, combo: int, points: int, color: Color)
 signal combo_dropped(final_combo: int)
+## Every scoring event (shard or kill), for the HUD's rank feed.
+signal scored(label: String, combo: int, points: int, color: Color, pos: Vector3)
 
 const SHARD_COUNT := 24
 const PICKUP_RADIUS := 1.4
@@ -89,15 +93,28 @@ func _collect(e: Dictionary) -> void:
 	e["respawn"] = RESPAWN_TIME
 	var node: Node3D = e["node"]
 	node.visible = false
+	var points := register(node.global_position, e["color"], BASE_POINTS, "SHARD")
+	collected.emit(node.global_position, combo, points, e["color"])
+
+
+## Adds a scoring event to the shared combo (shards and kills both chain).
+func register(pos: Vector3, color: Color, base: int, label: String) -> int:
 	combo = combo + 1 if combo_timer > 0.0 else 1
 	combo_timer = COMBO_WINDOW
 	best_combo = maxi(best_combo, combo)
-	var points := BASE_POINTS * combo
+	var points := base * combo
 	score += points
-	_burst(node.global_position, e["color"])
+	_burst(pos, color)
 	_blip.pitch_scale = minf(1.0 + 0.08 * (combo - 1), 2.5)
 	_blip.play()
-	collected.emit(node.global_position, combo, points, e["color"])
+	scored.emit(label, combo, points, color, pos)
+	return points
+
+
+func reset_run() -> void:
+	score = 0
+	combo = 0
+	combo_timer = 0.0
 
 
 ## For automated screenshots: collect the live shard nearest the player.
