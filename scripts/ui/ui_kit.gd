@@ -112,6 +112,14 @@ static func _button_style(fill: Color, border: Color) -> StyleBox:
 	return sb
 
 
+## Slanted card/slot style for big multi-line buttons (upgrade cards): same cut corners as the kit buttons.
+static func card_style(fill: Color, border: Color) -> StyleBox:
+	var sb := _button_style(fill, border)
+	sb.set_content_margin(SIDE_LEFT, 12.0)
+	sb.set_content_margin(SIDE_RIGHT, 12.0)
+	return sb
+
+
 # Focus style is border-only (transparent fill): Godot draws it over the state
 # style, so an opaque fill would hide hover/pressed on a focused button.
 static func style_button(b: Button, accent: Color) -> void:

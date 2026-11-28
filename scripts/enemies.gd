@@ -65,6 +65,10 @@ var _spawn_timer := 1.0
 var _roster: Array = []
 var enemies: Array[CharacterBody3D] = []
 var active := true
+## DEFRAG slows enemies (1.0 = normal); FORK's decoy draws their attention for decoy_t seconds.
+var time_scale := 1.0
+var decoy_pos := Vector3.ZERO
+var decoy_t := 0.0
 ## Enemy bolt pool (scripts/projectiles.gd), owned by game_world. Scriptlings need it to shoot.
 var projectiles: Node3D
 ## -1 = endless (respawn forever, sandbox behavior). >= 0 = spawn exactly this many
@@ -118,6 +122,15 @@ func player_center() -> Vector3:
 	return _player.global_position + Vector3(0, 1.0, 0)
 
 
+## What enemies chase and shoot at: the FORK decoy while it lasts, else the player.
+func target_pos() -> Vector3:
+	return decoy_pos if decoy_t > 0.0 else _player.global_position
+
+
+func target_center() -> Vector3:
+	return decoy_pos + Vector3(0, 1.0, 0) if decoy_t > 0.0 else player_center()
+
+
 func _process(delta: float) -> void:
 	_update_puffs(delta)
 	if not active:
@@ -140,6 +153,8 @@ func _quota_alive() -> int:
 func _physics_process(delta: float) -> void:
 	if not active or _player == null:
 		return
+	decoy_t = maxf(decoy_t - delta, 0.0)
+	delta *= time_scale
 	_t += delta
 	for e in enemies.duplicate():
 		var m := e as Mob
@@ -148,9 +163,9 @@ func _physics_process(delta: float) -> void:
 		m.los_timer -= delta
 		if m.los_timer <= 0.0:
 			m.los_timer = 0.2
-			m.los = has_los(m.center(), player_center())
+			m.los = has_los(m.center(), target_center())
 		Behaviors.update(self, m, delta, _t)
-		m.velocity += m.knock
+		m.velocity = (m.velocity + m.knock) * time_scale
 		m.knock = m.knock.move_toward(Vector3.ZERO, delta * 30.0)
 		m.velocity.y = 0.0
 		m.move_and_slide()
@@ -188,8 +203,8 @@ func randf_side() -> float:
 	return -1.0 if _rng.randf() < 0.5 else 1.0
 
 
-## Hitscan from the player's camera. Returns true if an enemy was hit.
-func shoot(origin: Vector3, dir: Vector3, max_dist: float) -> bool:
+## The enemy a ray hits first within max_dist (null if none), plus its distance in `out_t[0]`.
+func pick(origin: Vector3, dir: Vector3, max_dist: float, out_t: Array = []) -> CharacterBody3D:
 	var best: Mob = null
 	var best_t := max_dist
 	for e in enemies:
@@ -202,10 +217,9 @@ func shoot(origin: Vector3, dir: Vector3, max_dist: float) -> bool:
 		if miss < m.radius:
 			best = m
 			best_t = t
-	if best == null:
-		return false
-	apply_damage(best, 1, origin)
-	return true
+	if best != null:
+		out_t.assign([best_t])
+	return best
 
 
 ## The single damage entry point (guns, melee, later weapons). A scribe shield eats one hit.
@@ -279,6 +293,11 @@ func _spawn() -> void:
 			_make_mob(spec, pos + offs[i], true).group = _next_group
 	else:
 		_make_mob(spec, pos, true)
+
+
+## Boss summons: an extra (non-quota) enemy from a roster spec at pos.
+func spawn_minion(spec: Dictionary, pos: Vector3) -> Node:
+	return _make_mob(spec, pos, false)
 
 
 func _default_spec() -> Dictionary:

@@ -1,10 +1,12 @@
 extends CharacterBody3D
 
 const NeonPalette := preload("res://scripts/palette.gd")
+const AM := preload("res://scripts/world/ability_math.gd")
 ## Player: momentum movement, jump, dash, mouse look, and a first/third-person camera (V).
 ## M1 adds the full move set (slide, double jump, wall-kick, coyote time).
 
-@export var max_speed := 9.0
+const BASE_SPEED := 9.0
+@export var max_speed := BASE_SPEED
 @export var accel := 70.0
 @export var air_accel := 25.0
 @export var friction := 10.0
@@ -22,7 +24,10 @@ var arm: SpringArm3D
 var body_visual: Node3D
 var third_person := false
 var _pitch := 0.0
-var _dash_timer := 0.0
+var _dash_timer := 0.0 ## recharge timer for the next dash charge
+var _dash_charges := 1
+var _dash_gap := 0.0 ## seconds until the next dash is allowed
+var max_dash := 1
 var _bob_t := 0.0
 var input_enabled := true
 
@@ -30,20 +35,24 @@ signal dashed
 signal damaged(amount: int)
 signal died
 signal fired(hit: bool)
+signal backed_up ## the BACKUP charm revived the player
 
 const MAX_HEALTH := 100
 const MAX_SHIELD := 60
 const SHIELD_REGEN_DELAY := 3.0
 const SHIELD_REGEN_RATE := 20.0 # per second
-const FIRE_COOLDOWN := 0.22
 
+## MAX_HEALTH / MAX_SHIELD are the base values; upgrades change max_health / max_shield (apply_loadout).
+var max_health := MAX_HEALTH
+var max_shield := MAX_SHIELD
 var health := float(MAX_HEALTH)
 var shield := float(MAX_SHIELD)
 var _since_hit := 99.0
-var _fire_timer := 0.0
 var invuln := 0.0
-## Set by the sandbox: a Callable(origin, dir) -> bool that applies a shot and says if it hit.
-var shoot_handler: Callable
+## The weapon system (scripts/weapons.gd), set by game_world. Fires on the trigger, 1-4 / wheel switch.
+var weapons: Node
+## The ability runtime (scripts/abilities.gd), set by game_world. Q / E use the two slots.
+var abilities: Node
 
 
 func take_damage(amount: int) -> void:
@@ -56,33 +65,69 @@ func take_damage(amount: int) -> void:
 	health -= amount - to_shield
 	damaged.emit(amount)
 	if health <= 0.0:
+		if Game.loadout.try_backup():
+			health = maxf(1.0, round(max_health * 0.3))
+			shield = 0.0
+			invuln = 1.5
+			backed_up.emit()
+			return
 		health = 0.0
 		died.emit()
 
 
+func heal(amount: float) -> void:
+	if health > 0.0:
+		health = minf(health + amount, float(max_health))
+
+
 func revive() -> void:
-	health = MAX_HEALTH
-	shield = MAX_SHIELD
+	health = max_health
+	shield = max_shield
 	invuln = 1.5
 
 
-func _try_fire() -> void:
-	if _fire_timer > 0.0 or not shoot_handler.is_valid():
-		return
-	_fire_timer = FIRE_COOLDOWN
-	var origin := camera.global_position
-	var dir := -camera.global_transform.basis.z
-	var hit: bool = shoot_handler.call(origin, dir)
-	camera.fov -= 3.0 # tiny recoil punch, eased back by the FOV lerp
+## Reads the run's loadout: max HP and shield, move speed, dash charges. Raising a max also fills
+## the new points (CACHE heals 15); lowering it (GLASS) clamps current values.
+func apply_loadout() -> void:
+	var lo = Game.loadout
+	var old_hp := max_health
+	var old_sh := max_shield
+	max_health = lo.max_health()
+	max_shield = lo.max_shield()
+	health = clampf(health + maxf(max_health - old_hp, 0.0), minf(health, 1.0), float(max_health))
+	shield = clampf(shield + maxf(max_shield - old_sh, 0.0), 0.0, float(max_shield))
+	max_speed = BASE_SPEED * lo.move_speed_mult()
+	var new_max: int = lo.dash_charges()
+	_dash_charges = clampi(_dash_charges + maxi(new_max - max_dash, 0), 0, new_max)
+	max_dash = new_max
+
+
+func _on_weapon_fired(hit: bool, kick: float) -> void:
+	camera.fov -= kick # tiny recoil punch, eased back by the FOV lerp
 	fired.emit(hit)
+
+
+func set_weapons(w: Node) -> void:
+	weapons = w
+	w.fired.connect(_on_weapon_fired)
 
 
 ## 0.0 right after a dash, 1.0 when the dash is ready again (for the HUD meter).
 func dash_ready_ratio() -> float:
+	if _dash_charges > 0:
+		return 1.0
 	return 1.0 - _dash_timer / dash_cooldown
 
 
+func dash_charges() -> int:
+	return _dash_charges
+
+
 func _ready() -> void:
+	apply_loadout()
+	health = float(max_health)
+	shield = float(max_shield)
+	_dash_charges = max_dash
 	var shape := CollisionShape3D.new()
 	var capsule := CapsuleShape3D.new()
 	capsule.radius = 0.4
@@ -165,8 +210,21 @@ func _unhandled_input(event: InputEvent) -> void:
 		rotate_y(-event.relative.x * mouse_sensitivity)
 		_pitch = clampf(_pitch - event.relative.y * mouse_sensitivity, -1.4, 1.4)
 		pivot.rotation.x = _pitch
-	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_V:
-		toggle_view()
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.physical_keycode == KEY_V:
+			toggle_view()
+		elif weapons != null and event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_4:
+			weapons.select(weapons.ORDER[event.physical_keycode - KEY_1])
+	if abilities != null and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		if event.is_action_pressed("ability_1"):
+			abilities.use(0)
+		elif event.is_action_pressed("ability_2"):
+			abilities.use(1)
+	if event is InputEventMouseButton and event.pressed and weapons != null:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			weapons.cycle(-1)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			weapons.cycle(1)
 
 
 func look_at_point(target: Vector3) -> void:
@@ -178,14 +236,17 @@ func look_at_point(target: Vector3) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	_dash_timer = maxf(_dash_timer - delta, 0.0)
-	_fire_timer = maxf(_fire_timer - delta, 0.0)
+	var dt := AM.dash_tick(_dash_charges, max_dash, _dash_timer, dash_cooldown, delta)
+	_dash_charges = dt["charges"]
+	_dash_timer = dt["timer"]
 	invuln = maxf(invuln - delta, 0.0)
 	_since_hit += delta
 	if _since_hit > SHIELD_REGEN_DELAY:
-		shield = minf(MAX_SHIELD, shield + SHIELD_REGEN_RATE * delta)
-	if input_enabled and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		_try_fire()
+		shield = minf(max_shield, shield + SHIELD_REGEN_RATE * delta)
+	if weapons != null:
+		var live := input_enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+		weapons.trigger(live and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT), delta)
+		weapons.melee_tick(live and Input.is_action_pressed("melee"), delta)
 
 	var wish := Vector3.ZERO
 	if input_enabled:
@@ -205,10 +266,14 @@ func _physics_process(delta: float) -> void:
 	else:
 		hv = _accelerate(hv, wish, air_accel, delta)
 
-	if input_enabled and Input.is_physical_key_pressed(KEY_SHIFT) and _dash_timer <= 0.0:
+	_dash_gap = AM.dash_gap_tick(_dash_gap, delta)
+	if input_enabled and Input.is_physical_key_pressed(KEY_SHIFT) and _dash_charges > 0 and _dash_gap <= 0.0:
+		_dash_gap = AM.DASH_GAP
 		var dir := wish if wish != Vector3.ZERO else -transform.basis.z
 		hv = dir * dash_speed
-		_dash_timer = dash_cooldown
+		var du := AM.dash_use(_dash_charges, _dash_timer, dash_cooldown)
+		_dash_charges = du["charges"]
+		_dash_timer = du["timer"]
 		dashed.emit()
 
 	velocity.x = hv.x

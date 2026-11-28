@@ -148,6 +148,7 @@ func _new_run() -> void:
 	_set_step(2, 4, "MAPPING FLOORS")
 	t0 = _now()
 	Game.begin_run(path, tree)
+	Game.apply_start_floor()
 	_step.text = "MAPPING FLOORS  %d FLOORS TO THE ROOT" % Game.run_length()
 	_target = 0.65
 	await _hold(t0)

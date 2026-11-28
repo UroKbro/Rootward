@@ -1,16 +1,18 @@
 extends Node3D
-## Enemy projectile pool: up to 64 pixel-sprite bolts moved in _physics_process.
+## Enemy projectile pool: up to 128 pixel-sprite bolts moved in _physics_process.
 ## Walls stop them (physics ray along each step against layer 1); a bolt that passes within
 ## 0.6 m of the player's center calls player.take_damage(damage). Owned by game_world.
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const B := preload("res://scripts/world/behavior_math.gd")
 
-const MAX_BOLTS := 64
+const MAX_BOLTS := 128
 const HIT_RADIUS := 0.6
 const LIFETIME := 4.0
 
 var active := true
+## DEFRAG slows bolts (1.0 = normal). READ-ONLY holds bolts in place for a while (see freeze_in_radius).
+var time_scale := 1.0
 var _player: Node3D
 var _bolts: Array[Dictionary] = [] # {spr, pos, vel, damage, life, live}
 var _textures := {}
@@ -37,6 +39,7 @@ func fire(origin: Vector3, dir: Vector3, speed: float, damage: int, color: Color
 	b["vel"] = dir.normalized() * speed
 	b["damage"] = damage
 	b["life"] = LIFETIME
+	b["hold"] = 0.0
 	b["live"] = true
 	return true
 
@@ -45,6 +48,16 @@ func live_count() -> int:
 	var n := 0
 	for b in _bolts:
 		if b["live"]:
+			n += 1
+	return n
+
+
+## READ-ONLY: every live bolt within `radius` of `center` stops dead for `secs` seconds. Returns how many.
+func freeze_in_radius(center: Vector3, radius: float, secs: float) -> int:
+	var n := 0
+	for b in _bolts:
+		if b["live"] and (b["pos"] as Vector3).distance_to(center) <= radius:
+			b["hold"] = secs
 			n += 1
 	return n
 
@@ -63,7 +76,7 @@ func _free_bolt() -> Dictionary:
 	var spr := NeonPalette.pixel_sprite(Color.WHITE, 0.04, "orb")
 	spr.visible = false
 	add_child(spr)
-	var b := {"spr": spr, "pos": Vector3.ZERO, "vel": Vector3.ZERO, "damage": 0, "life": 0.0, "live": false}
+	var b := {"spr": spr, "pos": Vector3.ZERO, "vel": Vector3.ZERO, "damage": 0, "life": 0.0, "hold": 0.0, "live": false}
 	_bolts.append(b)
 	return b
 
@@ -92,8 +105,13 @@ func _physics_process(delta: float) -> void:
 	for b in _bolts:
 		if not b["live"]:
 			continue
+		if float(b["hold"]) > 0.0:
+			b["hold"] = float(b["hold"]) - delta
+			(b["spr"] as Sprite3D).modulate = NeonPalette.CYAN
+			continue
+		(b["spr"] as Sprite3D).modulate = Color.WHITE
 		var a: Vector3 = b["pos"]
-		var nxt: Vector3 = a + (b["vel"] as Vector3) * delta
+		var nxt: Vector3 = a + (b["vel"] as Vector3) * delta * time_scale
 		var q := PhysicsRayQueryParameters3D.create(a, nxt, 1, ex)
 		var hit := space.intersect_ray(q)
 		var end := nxt
@@ -103,7 +121,7 @@ func _physics_process(delta: float) -> void:
 			_player.take_damage(int(b["damage"]))
 			_kill(b)
 			continue
-		b["life"] = float(b["life"]) - delta
+		b["life"] = float(b["life"]) - delta * time_scale
 		if hit or float(b["life"]) <= 0.0:
 			_kill(b)
 			continue

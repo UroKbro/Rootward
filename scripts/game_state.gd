@@ -7,6 +7,8 @@ extends Node
 const Scanner := preload("res://scripts/world/scanner.gd")
 const Digest := preload("res://scripts/world/digest.gd")
 const Floorgen := preload("res://scripts/world/floorgen.gd")
+const Loadout := preload("res://scripts/upgrades/loadout.gd")
+const InputActions := preload("res://scripts/input_actions.gd")
 
 const MENU_SCENE := "res://scenes/boot.tscn"
 const LOADING_SCENE := "res://scenes/loading.tscn"
@@ -27,6 +29,12 @@ var floors: Dictionary = {}
 var bible: Dictionary = {}
 var score := 0
 var best_combo := 0
+## Weapons (scripts/weapons.gd): owned ids and ammo/energy carry across floors, reset per run.
+var owned_weapons: Array = ["ping"]
+var weapon_ammo := {"scatter": 0.0, "pipe": 0.0, "compress": 0.0}
+var current_weapon := "ping"
+## Items, charms, abilities and melee (scripts/upgrades/loadout.gd): reset every run like owned weapons.
+var loadout := Loadout.new()
 var run_seed := 0
 ## "idle" | "running" | "victory" | "defeat"
 var state := "idle"
@@ -38,6 +46,8 @@ var needs_scan := false
 ## Command-line automation (parsed in _ready).
 var autostart_path := ""
 var shots_dir := ""
+## --floor=N: start the next new run at floor index N (automation, e.g. to reach a boss floor).
+var start_floor := 0
 
 
 func _ready() -> void:
@@ -46,6 +56,9 @@ func _ready() -> void:
 			autostart_path = a.substr("--autostart=".length())
 		elif a.begins_with("--shots="):
 			shots_dir = a.substr("--shots=".length())
+		elif a.begins_with("--floor="):
+			start_floor = maxi(0, int(a.substr("--floor=".length())))
+	InputActions.ensure()
 	load_recent()
 
 
@@ -68,10 +81,31 @@ func begin_run(path: String, scanned_tree: Dictionary) -> void:
 	floors = {}
 	score = 0
 	best_combo = 0
+	reset_weapons()
+	loadout = Loadout.new()
 	state = "running"
 	last_result = {}
 	bible = default_bible()
 	add_recent(path)
+
+
+func reset_weapons() -> void:
+	owned_weapons = ["ping"]
+	weapon_ammo = {"scatter": 0.0, "pipe": 0.0, "compress": 0.0}
+	current_weapon = "ping"
+
+
+## Consumes --floor=N once (the loading screen calls it after begin_run).
+func apply_start_floor() -> void:
+	if run_path.is_empty():
+		start_floor = 0
+		return
+	if start_floor == 0 and not shots_dir.is_empty():
+		# Screenshot mode lands on the first boss floor (index 2, else the root) so the boss shots exist.
+		start_floor = mini(2, run_path.size() - 1)
+	if start_floor > 0:
+		floor_index = clampi(start_floor, 0, run_path.size() - 1)
+	start_floor = 0
 
 
 ## Same folder again, without rescanning.
@@ -165,6 +199,24 @@ func floor_name(i: int) -> String:
 	if i >= 0 and i < run_path.size():
 		return display_name(run_path[i])
 	return ""
+
+
+## Boss name + title for floor i: from the bible's floors[i].boss entry if present, else
+## "<DIRNAME> WARDEN" / "KEEPER OF N FILES" (N = files in the folder's subtree).
+func boss_info(i: int) -> Dictionary:
+	var entry: Dictionary = {}
+	var fl: Array = bible.get("floors", [])
+	if i >= 0 and i < fl.size() and fl[i].get("boss") is Dictionary:
+		entry = fl[i]["boss"]
+	var dname := "ROOT"
+	var files := 0
+	if i >= 0 and i < run_path.size():
+		dname = display_name(run_path[i])
+		files = int(run_path[i].get("subtree_files", run_path[i].get("file_count", 0)))
+	return {
+		"name": String(entry.get("name", "%s WARDEN" % dname)).to_upper(),
+		"title": String(entry.get("title", "KEEPER OF %d FILES" % files)).to_upper(),
+	}
 
 
 func floor_label() -> String:

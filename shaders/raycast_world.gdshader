@@ -10,6 +10,8 @@ uniform sampler2D map_tex : filter_nearest, repeat_disable;
 uniform ivec2 map_size = ivec2(16, 16);
 uniform float cell_size = 3.0;
 uniform float wall_height = 3.0;
+// Wall textures repeat every wall_tile_height meters (taller boss-floor walls stack them).
+uniform float wall_tile_height = 3.0;
 // Floor theme 0..3 (from floorgen): swaps wall/floor colors, always inside the Neon Arcade palette.
 // 0 neon pink, 1 mint/teal, 2 sunset orange, 3 ice blue.
 uniform int theme = 0;
@@ -213,7 +215,7 @@ void fragment() {
 		vec3 hp = ro + rd * s;
 		float u = side == 0 ? hp.z / cell_size : hp.x / cell_size;
 		u = fract(u);
-		float v = clamp(hp.y / wall_height, 0.0, 1.0);
+		float v = fract(clamp(hp.y, 0.0, wall_height - 0.0001) / wall_tile_height);
 		albedo = wall_albedo(wall_id, vec2(u, 1.0 - v), hit_cell);
 		nrm = side == 0 ? vec3(-step_dir.x, 0.0, 0.0) : vec3(0.0, 0.0, -step_dir.y);
 		side_shade = side == 0 ? 1.0 : 0.78; // classic two-tone wall shading

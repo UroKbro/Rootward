@@ -2,6 +2,9 @@ extends Control
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const UiKit := preload("res://scripts/ui/ui_kit.gd")
+const Weapons := preload("res://scripts/weapons.gd")
+const W := preload("res://scripts/world/weapon_math.gd")
+const Defs := preload("res://scripts/upgrades/defs.gd")
 ## Crisp HUD drawn above the pixel filter, in the Silkscreen pixel font.
 ## - Bottom left: "vitals" panel: pixel heart badge, slanted segmented HP bar with a
 ##   chip-damage trail, and a cyan shield bar underneath. Weapon chip beside it.
@@ -43,6 +46,12 @@ var _style := 0.0 # 0..~180, decays; drives the rank
 var _rank_idx := 0
 var _rank_punch := 0.0
 var _time := 0.0
+var _boss: Node = null
+var _boss_ghost := 1.0
+var _boss_label: Label
+var _boss_card: Control
+var _weapons: Node
+var _abilities: Node
 
 
 func setup(player: Node, shards: Node, enemies: Node) -> void:
@@ -76,6 +85,10 @@ func setup(player: Node, shards: Node, enemies: Node) -> void:
 	add_child(_floor_label)
 	_objective = _make_label(16, NeonPalette.CREAM)
 	add_child(_objective)
+	_boss_label = _make_label(24, NeonPalette.CREAM)
+	_boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_label.visible = false
+	add_child(_boss_label)
 
 	_shards.scored.connect(_on_scored)
 	_shards.combo_dropped.connect(_on_combo_dropped)
@@ -96,6 +109,14 @@ func _make_label(size: int, color: Color) -> Label:
 
 
 ## Top-left floor title: "FLOOR n/N  <NAME>".
+func set_weapons(w: Node) -> void:
+	_weapons = w
+
+
+func set_abilities(a: Node) -> void:
+	_abilities = a
+
+
 func set_floor_label(text: String) -> void:
 	_floor_label.text = text
 
@@ -124,10 +145,65 @@ func show_banner(text: String, color: Color) -> void:
 	tw.tween_property(_banner, "modulate:a", 0.0, 0.6).set_delay(0.9)
 
 
+## Boss bar at the top center (null hides it). Reads boss.hp_ratio(), intro_ratio(), boss_name, color.
+func set_boss(boss: Node, ghost := 0.0) -> void:
+	_boss = boss
+	_boss_ghost = ghost
+	_boss_label.visible = boss != null
+	if boss:
+		_boss_label.text = boss.boss_name
+		_boss_label.add_theme_color_override("font_color", boss.color)
+
+
+## Intro card: a full-width pixel banner (UiKit panel) with the boss name and title, for `secs`.
+func show_boss_intro(boss_name: String, boss_title: String, color: Color, secs := 2.0) -> void:
+	if is_instance_valid(_boss_card):
+		_boss_card.queue_free()
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", UiKit.panel_style(color))
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.position = Vector2(-16, size.y * 0.26)
+	card.size = Vector2(size.x + 32, 0)
+	card.custom_minimum_size = Vector2(size.x + 32, 0)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_child(box)
+	var warn := UiKit.label("WARNING  BOSS SIGNAL", 16, NeonPalette.HOT_PINK)
+	warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(warn)
+	var n := UiKit.label(boss_name, 64, color)
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(n)
+	var t := UiKit.label(boss_title, 24, NeonPalette.CREAM)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(t)
+	add_child(card)
+	_boss_card = card
+	card.modulate.a = 0.0
+	var tw := card.create_tween()
+	tw.tween_property(card, "modulate:a", 1.0, 0.12)
+	tw.tween_property(card, "modulate:a", 0.0, 0.35).set_delay(maxf(0.0, secs - 0.47))
+	tw.tween_callback(card.queue_free)
+
+
+func hide_boss_intro() -> void:
+	if is_instance_valid(_boss_card):
+		_boss_card.queue_free()
+		_boss_card = null
+
+
 func _process(delta: float) -> void:
 	if _shards == null:
 		return
 	_time += delta
+	if _boss and is_instance_valid(_boss):
+		var f: float = minf(_boss.hp_ratio(), _boss.intro_ratio())
+		_boss_ghost = move_toward(_boss_ghost, f, delta * (0.25 if _boss_ghost - f < 0.15 else 0.6))
+		if f > _boss_ghost:
+			_boss_ghost = f
+		_boss_label.size = Vector2(size.x, 30)
+		_boss_label.position = Vector2(0, 8)
 	# Score rolls up instead of jumping.
 	_shown_score = move_toward(_shown_score, _shards.score, maxf(60.0, absf(_shards.score - _shown_score) * 8.0) * delta)
 	_score_punch = move_toward(_score_punch, 0.0, delta * 4.0)
@@ -183,7 +259,7 @@ func _process(delta: float) -> void:
 	_hp_text.text = "%d" % int(ceil(_player.health))
 	_hp_text.position = Vector2(24 + 84 * PX, bottom - 20 * PX)
 
-	_status.text = "%s  |  GFX %s  |  FPS %d  |  BEST x%d\nWASD MOVE  SPACE JUMP  SHIFT DASH  CLICK SHOOT  V CAMERA  ESC MENU" % [
+	_status.text = "%s  |  GFX %s  |  FPS %d  |  BEST x%d\nWASD MOVE  SPACE JUMP  SHIFT DASH  CLICK SHOOT  F MELEE  Q E ABILITY  1-4 WEAPON  V CAMERA  ESC MENU" % [
 		"3RD PERSON" if _player.third_person else "1ST PERSON", Graphics.preset.to_upper(),
 		Engine.get_frames_per_second(), _shards.best_combo]
 	queue_redraw()
@@ -200,7 +276,9 @@ func _draw() -> void:
 		return
 	_draw_crosshair()
 	_draw_vitals()
+	_draw_slots()
 	_draw_rank_panel()
+	_draw_boss_bar()
 
 
 func _draw_crosshair() -> void:
@@ -224,6 +302,12 @@ func _draw_crosshair() -> void:
 		var filled := float(i + 1) / segs <= ratio + 0.001
 		var dc: Color = NeonPalette.MINT if ratio >= 1.0 else (NeonPalette.CYAN if filled else Color(NeonPalette.NIGHT, 0.7))
 		draw_rect(Rect2(start + Vector2(i * (w + 3), 0), Vector2(w, 6)), dc)
+	# THREADS: one pip per dash charge under the meter.
+	if _player.max_dash > 1:
+		var pw: float = _player.max_dash * 12.0 - 4.0
+		for i in _player.max_dash:
+			var pc: Color = NeonPalette.MINT if i < _player.dash_charges() else Color(NeonPalette.NIGHT, 0.7)
+			draw_rect(Rect2(c + Vector2(-pw * 0.5 + i * 12.0, 46), Vector2(8, 8)), pc)
 
 
 ## Pixel heart, 9x8 art pixels.
@@ -242,7 +326,7 @@ const HEART := [
 func _draw_vitals() -> void:
 	var shake := Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _hurt_shake * 6.0
 	var o := Vector2(24, size.y - 24 - 22 * PX).floor() + shake
-	var low: bool = _player.health / _player.MAX_HEALTH < 0.3
+	var low: bool = _player.health / _player.max_health < 0.3
 	var pulse := 0.5 + 0.5 * sin(_time * (10.0 if low else 3.0))
 
 	# Diamond badge behind the heart.
@@ -265,8 +349,8 @@ func _draw_vitals() -> void:
 	var bx := 15.0
 	var bw := 60
 	var rows := 5
-	var hp_f: float = _player.health / _player.MAX_HEALTH
-	var ghost_f: float = _ghost_hp / _player.MAX_HEALTH
+	var hp_f: float = _player.health / _player.max_health
+	var ghost_f: float = _ghost_hp / _player.max_health
 	var fill_col := NeonPalette.HOT_PINK
 	var top_col := Color("#ff6b6b")
 	var bot_col := Color("#8a1f5c")
@@ -283,7 +367,7 @@ func _draw_vitals() -> void:
 		_px(o, bx + slant + bw, 2 + r, cap + 1, 1, NeonPalette.HOT_PINK if hp_f >= 0.999 else Color("#4b1d7a"))
 
 	# Shield: 6 slanted cyan cells under the HP bar.
-	var sh_f: float = _player.shield / _player.MAX_SHIELD
+	var sh_f: float = _player.shield / _player.max_shield
 	var cells := 6
 	var cw := 8
 	for i in cells:
@@ -295,18 +379,164 @@ func _draw_vitals() -> void:
 			if cell_fill > 0.0:
 				_px(o, x0, 9 + r, cw * cell_fill, 1, NeonPalette.CYAN if r < 2 else Color("#3a6bff"))
 
-	# Weapon chip: "PING-1" pixel blaster icon in a cyan outline box.
-	var wo := o + Vector2(0, -16 * PX)
-	_px(wo, 0, 0, 26, 12, NeonPalette.NIGHT)
-	_px(wo, 0, 0, 26, 1, NeonPalette.CYAN)
-	_px(wo, 0, 11, 26, 1, NeonPalette.CYAN)
-	_px(wo, 0, 0, 1, 12, NeonPalette.CYAN)
-	_px(wo, 25, 0, 1, 12, NeonPalette.CYAN)
-	_px(wo, 4, 3, 16, 3, NeonPalette.CYAN) # barrel + body
-	_px(wo, 20, 4, 2, 1, NeonPalette.YELLOW) # muzzle
-	_px(wo, 6, 6, 4, 4, NeonPalette.CYAN) # grip
-	_px(wo, 11, 6, 2, 2, NeonPalette.CYAN) # trigger guard
-	_px(wo, 8, 4, 8, 1, NeonPalette.HOT_PINK) # energy line
+	_draw_weapons(o + Vector2(0, -16 * PX))
+
+
+## Owned weapons as small pixel chips (icon + key number); the current one is lit in its color,
+## with its name, ammo and a charge / energy bar above the row.
+func _draw_weapons(wo: Vector2) -> void:
+	if _weapons == null:
+		return
+	var font := UiKit.PixelFont
+	var cur: String = _weapons.current
+	var cw := 14.0
+	var x := 0.0
+	for i in Weapons.ORDER.size():
+		var id: String = Weapons.ORDER[i]
+		if not _weapons.owns(id):
+			continue
+		var col: Color = Weapons.DEFS[id]["color"]
+		var lit := id == cur
+		var edge := col if lit else Color("#4b1d7a")
+		var bg := Color("#2a0f45") if lit else NeonPalette.NIGHT
+		_px(wo, x, 0, cw, 12, bg)
+		_px(wo, x, 0, cw, 1, edge)
+		_px(wo, x, 11, cw, 1, edge)
+		_px(wo, x, 0, 1, 12, edge)
+		_px(wo, x + cw - 1, 0, 1, 12, edge)
+		var rows: Array = Weapons.ICONS[id]
+		for ry in 6:
+			for rx in 11:
+				var ch: String = rows[ry][rx]
+				if ch == ".":
+					continue
+				var pc: Color = Weapons.icon_color(ch, id)
+				if not lit:
+					pc = pc.darkened(0.55)
+				_px(wo, x + 1.5 + rx, 1.0 + ry, 1, 1, pc)
+		draw_string(font, wo + Vector2(x * PX + 6, 11 * PX - 4), str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 16,
+			NeonPalette.CREAM if lit else Color("#7b2cbf"))
+		x += cw + 1
+	# Current weapon: name + ammo, then the bar.
+	var def: Dictionary = Weapons.DEFS[cur]
+	var col: Color = def["color"]
+	var label: String = def["name"]
+	var fill := 1.0
+	match cur:
+		"scatter":
+			label += "  x%d" % int(_weapons.ammo(cur))
+			fill = _weapons.ammo(cur) / float(def["cap"])
+		"pipe":
+			label += "  %d%%" % int(round(_weapons.ammo(cur)))
+			fill = _weapons.ammo(cur) / float(def["cap"])
+		"compress":
+			label += "  x%d" % int(_weapons.ammo(cur))
+			fill = W.charge_ratio(_weapons.charge_t)
+		_:
+			label += "  INF"
+	var lp := wo + Vector2(0, -5 * PX - 2)
+	for d in [Vector2(2, 0), Vector2(-2, 0), Vector2(0, 2), Vector2(0, -2)]:
+		draw_string(font, lp + d, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, NeonPalette.NIGHT)
+	draw_string(font, lp, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, col)
+	if cur != "ping":
+		var cells := 20
+		var full: bool = cur == "compress" and fill >= 0.999
+		for i in cells:
+			var on := float(i + 1) / cells <= fill + 0.001
+			var cc: Color = NeonPalette.YELLOW if full and fmod(_time * 8.0, 2.0) < 1.0 else col
+			_px(wo, i * 1.35, -3.5, 1.0, 2, cc if on else Color("#2a0f45"))
+
+
+# ------------------------------------------------------------------ melee + ability slots
+
+const SLOT := 64.0
+const SLOT_PITCH := 124.0
+
+
+## Bottom right: the melee slot (F) and the two ability slots (Q, E): square pixel frames, icon,
+## a dark cooldown wipe that drains downward with the seconds left, and the key badge + name below.
+func _draw_slots() -> void:
+	if _weapons == null:
+		return
+	var y := size.y - 24.0 - 28.0 - SLOT
+	var x := size.x - 24.0 - 158.0 - SLOT_PITCH * 2.0 # room for the longest name (READ-ONLY) under the last slot
+	var mdef: Dictionary = Defs.MELEE[Game.loadout.melee]
+	_draw_slot(Vector2(x, y), "F", mdef["name"], mdef["icon"], mdef["color"], _weapons.melee_ratio(), 0.0, false, false)
+	for i in 2:
+		var id: String = Game.loadout.abilities[i]
+		var o := Vector2(x + SLOT_PITCH * (i + 1), y)
+		var key := "Q" if i == 0 else "E"
+		if id == "":
+			_draw_slot(o, key, "EMPTY", [], Color("#7b2cbf"), 0.0, 0.0, true, false)
+		elif _abilities == null:
+			continue
+		else:
+			var d: Dictionary = Defs.DEFS[id]
+			_draw_slot(o, key, d["name"], d["icon"], d["color"], _abilities.cooldown_ratio(i),
+				_abilities.cooldown_left(i), false, _abilities.is_running(i))
+
+
+func _draw_slot(o: Vector2, key: String, label: String, icon: Array, col: Color, wipe: float, secs: float,
+		empty: bool, running: bool) -> void:
+	var font := UiKit.PixelFont
+	var box := Rect2(o, Vector2(SLOT, SLOT))
+	var edge := Color("#4b1d7a") if empty else col
+	if running and fmod(_time * 8.0, 2.0) < 1.0:
+		edge = NeonPalette.CREAM
+	draw_rect(Rect2(o + Vector2(4, 4), box.size), NeonPalette.NIGHT) # drop shadow
+	draw_rect(box, Color("#2a0f45"))
+	draw_rect(Rect2(o + Vector2(4, 4), box.size - Vector2(8, 8)), Color(NeonPalette.NIGHT, 0.55))
+	if not icon.is_empty():
+		var lit := wipe <= 0.0
+		var ic := col if lit else col.darkened(0.45)
+		Defs.draw_icon(self, icon, ic, Rect2(o, box.size), 6.0)
+	if wipe > 0.0:
+		var h := (SLOT - 8.0) * wipe
+		draw_rect(Rect2(o + Vector2(4, 4), Vector2(SLOT - 8.0, h)), Color(NeonPalette.NIGHT, 0.72))
+		if secs > 0.0:
+			var t := "%d" % int(ceil(secs))
+			var ts := font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 24)
+			var tp := o + Vector2((SLOT - ts.x) * 0.5, SLOT * 0.5 + 9.0)
+			for d in [Vector2(2, 0), Vector2(-2, 0), Vector2(0, 2), Vector2(0, -2)]:
+				draw_string(font, tp + d, t, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, NeonPalette.NIGHT)
+			draw_string(font, tp, t, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, NeonPalette.CREAM)
+	# 4 px border.
+	draw_rect(Rect2(o, Vector2(SLOT, 4)), edge)
+	draw_rect(Rect2(o + Vector2(0, SLOT - 4), Vector2(SLOT, 4)), edge)
+	draw_rect(Rect2(o, Vector2(4, SLOT)), edge)
+	draw_rect(Rect2(o + Vector2(SLOT - 4, 0), Vector2(4, SLOT)), edge)
+	# Key badge + name under the slot.
+	var by := o.y + SLOT + 6.0
+	draw_rect(Rect2(Vector2(o.x, by), Vector2(24, 24)), NeonPalette.CREAM if not empty else Color("#4b1d7a"))
+	draw_string(font, Vector2(o.x + 5, by + 19), key, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, NeonPalette.NIGHT)
+	var lp := Vector2(o.x + 30, by + 19)
+	for d in [Vector2(2, 0), Vector2(-2, 0), Vector2(0, 2), Vector2(0, -2)]:
+		draw_string(font, lp + d, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, NeonPalette.NIGHT)
+	draw_string(font, lp, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, col if not empty else Color("#7b2cbf"))
+
+
+const BOSS_BAR_W := 120
+const BOSS_BAR_ROWS := 5
+
+
+## Same slanted segmented pixel bar as HP, in the boss's color, with phase notches at 66%/33%.
+func _draw_boss_bar() -> void:
+	if _boss == null or not is_instance_valid(_boss):
+		return
+	var f: float = minf(_boss.hp_ratio(), _boss.intro_ratio())
+	var w := (BOSS_BAR_W + BOSS_BAR_ROWS) * PX
+	var o := Vector2(floorf((size.x - w) * 0.5), 44.0)
+	var col: Color = _boss.color
+	UiKit.draw_segmented_bar(self, o, PX, BOSS_BAR_W, BOSS_BAR_ROWS, f, _boss_ghost,
+		col, NeonPalette.CREAM, Color("#2a0f45"), 8, true, Color.WHITE, Color("#4b1d7a"))
+	# Phase notches: a night gap through the bar and cream ticks above and below it.
+	for th in [0.66, 0.33]:
+		var x := floorf(BOSS_BAR_W * th)
+		for r in BOSS_BAR_ROWS:
+			var sl := BOSS_BAR_ROWS - 1 - r
+			_px(o, sl + x, r, 1, 1, NeonPalette.NIGHT)
+		_px(o, BOSS_BAR_ROWS - 1 + x, -2, 1, 2, NeonPalette.CREAM)
+		_px(o, x, BOSS_BAR_ROWS, 1, 2, NeonPalette.CREAM)
 
 
 func _draw_rank_panel() -> void:

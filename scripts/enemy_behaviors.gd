@@ -24,7 +24,7 @@ const ELITE_LUNGE_RANGE := 9.0
 
 
 static func update(sp, m, delta: float, t: float) -> void:
-	var p: Vector3 = sp.player().global_position
+	var p: Vector3 = sp.target_pos()
 	var to: Vector3 = p - m.global_position
 	to.y = 0.0
 	var dist := to.length()
@@ -72,7 +72,7 @@ static func _scriptling(sp, m, delta: float, t: float, p: Vector3, dir: Vector3,
 	m.timer = r[0]
 	if r[1]:
 		if m.los and dist <= SCRIPTLING_RANGE:
-			sp.fire_bolt(m, sp.player_center(), BOLT_SPEED)
+			sp.fire_bolt(m, sp.target_center(), BOLT_SPEED)
 		else:
 			m.timer = 0.3 # retry soon once the player is visible
 

@@ -16,6 +16,11 @@ const COMBO_WINDOW := 2.5 # seconds to grab the next shard
 const RESPAWN_TIME := 6.0
 const BASE_POINTS := 10
 
+## Run upgrades (set by game_world from Game.loadout): KILL STREAK window, MAGNET radius, MIRROR chance.
+var combo_window := COMBO_WINDOW
+var magnet_mult := 1.0
+var mirror_chance := 0.0
+
 var score := 0
 var combo := 0
 var best_combo := 0
@@ -25,6 +30,7 @@ var _player: Node3D
 var _cells: Array[Vector2i] = []
 var _cell := 3.0
 var _rng := RandomNumberGenerator.new()
+var _luck := RandomNumberGenerator.new() ## MIRROR rolls (kept apart so shard placement stays stable)
 var _shards: Array[Dictionary] = []
 var _blip: AudioStreamPlayer
 var _t := 0.0
@@ -37,6 +43,7 @@ func setup(player: Node3D, open_cells: Array[Vector2i], cell_size: float, start_
 	_cells = open_cells
 	_cell = cell_size
 	_rng.seed = rng_seed
+	_luck.seed = rng_seed + 17
 	var count := start_cells.size() if not start_cells.is_empty() else SHARD_COUNT
 	for i in count:
 		var color: Color = NeonPalette.LOOT[i % NeonPalette.LOOT.size()]
@@ -55,7 +62,7 @@ func setup(player: Node3D, open_cells: Array[Vector2i], cell_size: float, start_
 
 
 func combo_ratio() -> float:
-	return clampf(combo_timer / COMBO_WINDOW, 0.0, 1.0)
+	return clampf(combo_timer / combo_window, 0.0, 1.0)
 
 
 func _place(entry: Dictionary) -> void:
@@ -79,7 +86,7 @@ func _process(delta: float) -> void:
 			combo_dropped.emit(combo)
 			combo = 0
 			combo_timer = 0.0
-	for e in _shards:
+	for e in _shards.duplicate():
 		var node: Node3D = e["node"]
 		if not e["alive"]:
 			e["respawn"] -= delta
@@ -93,7 +100,7 @@ func _process(delta: float) -> void:
 		node.scale = Vector3(pulse, pulse, pulse)
 		if _player:
 			var to := node.global_position - (_player.global_position + Vector3(0, 0.9, 0))
-			if Vector2(to.x, to.z).length() < PICKUP_RADIUS and absf(to.y) < 1.6:
+			if Vector2(to.x, to.z).length() < PICKUP_RADIUS * magnet_mult and absf(to.y) < 1.6:
 				_collect(e)
 
 
@@ -102,14 +109,18 @@ func _collect(e: Dictionary) -> void:
 	e["respawn"] = RESPAWN_TIME
 	var node: Node3D = e["node"]
 	node.visible = false
-	var points := register(node.global_position, e["color"], BASE_POINTS, "SHARD")
+	if e.get("once", false):
+		_shards.erase(e)
+		node.queue_free()
+	var base := BASE_POINTS * (2 if mirror_chance > 0.0 and _luck.randf() < mirror_chance else 1)
+	var points := register(node.global_position, e["color"], base, "SHARD")
 	collected.emit(node.global_position, combo, points, e["color"])
 
 
 ## Adds a scoring event to the shared combo (shards and kills both chain).
 func register(pos: Vector3, color: Color, base: int, label: String) -> int:
 	combo = combo + 1 if combo_timer > 0.0 else 1
-	combo_timer = COMBO_WINDOW
+	combo_timer = combo_window
 	best_combo = maxi(best_combo, combo)
 	var points := base * combo
 	score += points
@@ -118,6 +129,19 @@ func register(pos: Vector3, color: Color, base: int, label: String) -> int:
 	_blip.play()
 	scored.emit(label, combo, points, color, pos)
 	return points
+
+
+## Drops n one-time shards in a ring around pos (boss rewards). They don't respawn.
+func drop_at(pos: Vector3, n: int, radius := 1.6) -> void:
+	for i in n:
+		var color: Color = NeonPalette.LOOT[i % NeonPalette.LOOT.size()]
+		var spr := NeonPalette.pixel_sprite(color, 0.05, "shard")
+		add_child(spr)
+		var a := TAU * i / n
+		var base := Vector3(pos.x + cos(a) * radius, 1.0, pos.z + sin(a) * radius)
+		spr.position = base
+		_shards.append({"node": spr, "color": color, "phase": _rng.randf() * TAU, "alive": true,
+			"respawn": 0.0, "base": base, "once": true})
 
 
 func reset_run() -> void:

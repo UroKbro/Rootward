@@ -207,3 +207,33 @@ func test_dot_named_root_display_name_is_hidden() -> void:
 	var tree := Scanner.scan(p)
 	T.eq(GameState.display_name(tree), "HIDDEN", "dot-named root masked")
 	DirAccess.remove_absolute(p)
+
+
+func test_boss_info_defaults_and_bible() -> void:
+	_fixture()
+	var g := _game()
+	g.start_run(ROOT)
+	var info: Dictionary = g.boss_info(0)
+	T.eq(info["name"], "DEEP WARDEN", "default name from dir")
+	T.eq(info["title"], "KEEPER OF 3 FILES", "default title from subtree files")
+	g.bible["floors"][1]["boss"] = {"name": "THE COMPILER", "title": "LORD OF BUILDS"}
+	T.eq(g.boss_info(1)["name"], "THE COMPILER", "bible name wins")
+	T.eq(g.boss_info(1)["title"], "LORD OF BUILDS", "bible title wins")
+	g.run_path[2]["hidden"] = true
+	T.eq(g.boss_info(2)["name"], "HIDDEN WARDEN", "hidden dir masked")
+	g.free()
+
+
+func test_start_floor_applied_once() -> void:
+	_fixture()
+	var g := _game()
+	g.start_run(ROOT)
+	g.start_floor = 2
+	g.apply_start_floor()
+	T.eq(g.floor_index, 2, "jumped to floor 2")
+	T.eq(g.start_floor, 0, "consumed")
+	g.floor_index = 0
+	g.start_floor = 99
+	g.apply_start_floor()
+	T.eq(g.floor_index, 2, "clamped to the root floor")
+	g.free()
