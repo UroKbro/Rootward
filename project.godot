@@ -1,0 +1,29 @@
+; Rootward - Godot 4.5 project
+config_version=5
+
+[application]
+
+config/name="Rootward"
+config/description="Folder-born raycaster roguelike. Milestone M0: hybrid renderer test."
+run/main_scene="res://scenes/m0_sandbox.tscn"
+config/features=PackedStringArray("4.5", "Forward Plus")
+
+[autoload]
+
+Graphics="*res://scripts/graphics_settings.gd"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/aspect="expand"
+
+[physics]
+
+common/physics_ticks_per_second=120
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="forward_plus"
+anti_aliasing/quality/msaa_3d=1
