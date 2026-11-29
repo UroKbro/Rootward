@@ -6,6 +6,7 @@ extends RefCounted
 
 const Skins := preload("res://scripts/meta/skins.gd")
 const Talents := preload("res://scripts/meta/talents.gd")
+const CfgSafe := preload("res://scripts/world/cfg_safe.gd")
 
 var path := ""
 var bits := 0
@@ -122,10 +123,10 @@ func save_file() -> bool:
 ## False when there is no file, leaving the defaults.
 func load_file() -> bool:
 	var cfg := ConfigFile.new()
-	if path == "" or cfg.load(path) != OK:
+	if path == "" or CfgSafe.load_or_backup(cfg, path) != OK:
 		return false
-	bits = maxi(0, int(cfg.get_value("profile", "bits", 0)))
-	runs = maxi(0, int(cfg.get_value("profile", "runs", 0)))
+	bits = maxi(0, CfgSafe.get_int(cfg, "profile", "bits", 0))
+	runs = maxi(0, CfgSafe.get_int(cfg, "profile", "runs", 0))
 	var o = cfg.get_value("profile", "owned", {})
 	for kind in Skins.KINDS:
 		owned[kind] = []
@@ -138,7 +139,7 @@ func load_file() -> bool:
 	if t is Dictionary:
 		for id in t:
 			if id is String and Talents.max_rank(id) > 0:
-				var r := clampi(int(t[id]), 0, Talents.max_rank(id))
+				var r := clampi(CfgSafe.to_int(t[id], 0), 0, Talents.max_rank(id))
 				if r > 0:
 					talents[id] = r
 	achievements = {}

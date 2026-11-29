@@ -90,7 +90,15 @@ static func dividend_mult(fx: Dictionary, rank_id: String) -> float:
 
 
 static func barrier_ready(health: float, max_health: float, used: bool, enabled: bool) -> bool:
-	return enabled and not used and health > 0.0 and health < max_health * BARRIER_HP
+	return enabled and not used and health < max_health * BARRIER_HP
+
+
+## EMERGENCY BARRIER applied to the health left after a hit (may be <= 0): {"triggered", "health"}.
+## A hit from above the threshold to dead leaves 1 HP and raises the barrier.
+static func barrier_after_hit(health_after: float, max_health: float, used: bool, enabled: bool) -> Dictionary:
+	if barrier_ready(health_after, max_health, used, enabled):
+		return {"triggered": true, "health": maxf(health_after, 1.0)}
+	return {"triggered": false, "health": health_after}
 
 
 ## Velocity after a wall-kick: pushed off the wall (keeps sliding speed along it) and up at jump speed.

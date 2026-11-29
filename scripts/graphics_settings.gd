@@ -1,5 +1,6 @@
 extends Node
 const Inputs := preload("res://scripts/input_setup.gd")
+const CfgSafe := preload("res://scripts/world/cfg_safe.gd")
 ## Graphics presets (Low / Medium / High) plus per-option overrides.
 ## Autoloaded as `Graphics`. Anything that renders listens to `changed`.
 
@@ -190,29 +191,36 @@ func apply_window() -> void:
 
 func _load() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(save_path) != OK:
+	var err: int = CfgSafe.load_or_backup(cfg, save_path) if persist else cfg.load(save_path)
+	if err != OK:
 		preset = _default_preset()
 		return
-	preset = cfg.get_value("graphics", "preset", _default_preset())
+	preset = CfgSafe.get_string(cfg, "graphics", "preset", _default_preset())
 	if not PRESETS.has(preset):
 		preset = "Medium"
-	overrides = cfg.get_value("graphics", "overrides", {})
-	sensitivity = clampf(float(cfg.get_value("input", "sensitivity", 1.0)), SENS_MIN, SENS_MAX)
-	rumble = bool(cfg.get_value("input", "rumble", true))
+	overrides = {}
+	var ov = cfg.get_value("graphics", "overrides", {})
+	if ov is Dictionary:
+		for k in ov:
+			# Only known keys of the same type as the preset value; anything else is dropped.
+			if k is String and PRESETS["Medium"].has(k) and typeof(ov[k]) == typeof(PRESETS["Medium"][k]):
+				overrides[k] = ov[k]
+	sensitivity = clampf(CfgSafe.get_float(cfg, "input", "sensitivity", 1.0), SENS_MIN, SENS_MAX)
+	rumble = CfgSafe.get_bool(cfg, "input", "rumble", true)
 	Inputs.rumble_enabled = rumble
-	fullscreen = bool(cfg.get_value("window", "fullscreen", false))
-	master_vol = clamp_vol(float(cfg.get_value("audio", "master", 0.8)))
-	music_vol = clamp_vol(float(cfg.get_value("audio", "music", 0.7)))
-	sfx_vol = clamp_vol(float(cfg.get_value("audio", "sfx", 0.9)))
-	fov = clampf(snappedf(float(cfg.get_value("view", "fov", FOV_DEFAULT)), FOV_STEP), FOV_MIN, FOV_MAX)
-	third_person = bool(cfg.get_value("view", "third_person", false))
+	fullscreen = CfgSafe.get_bool(cfg, "window", "fullscreen", false)
+	master_vol = clamp_vol(CfgSafe.get_float(cfg, "audio", "master", 0.8))
+	music_vol = clamp_vol(CfgSafe.get_float(cfg, "audio", "music", 0.7))
+	sfx_vol = clamp_vol(CfgSafe.get_float(cfg, "audio", "sfx", 0.9))
+	fov = clampf(snappedf(CfgSafe.get_float(cfg, "view", "fov", FOV_DEFAULT), FOV_STEP), FOV_MIN, FOV_MAX)
+	third_person = CfgSafe.get_bool(cfg, "view", "third_person", false)
 
 
 func _save() -> void:
 	if not persist:
 		return # --shots= never writes the real settings file
 	var cfg := ConfigFile.new()
-	cfg.load(save_path) # keep sections other systems may add
+	CfgSafe.load_or_backup(cfg, save_path) # keep sections other systems may add
 	cfg.set_value("graphics", "preset", preset)
 	cfg.set_value("graphics", "overrides", overrides)
 	cfg.set_value("input", "sensitivity", sensitivity)

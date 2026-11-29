@@ -154,7 +154,44 @@ func test_talent_rules() -> void:
 	T.ok(not Talents.barrier_ready(20.0, 100.0, false, true), "20% is not below")
 	T.ok(not Talents.barrier_ready(10.0, 100.0, true, true), "once per floor")
 	T.ok(not Talents.barrier_ready(10.0, 100.0, false, false), "needs the talent")
-	T.ok(not Talents.barrier_ready(0.0, 100.0, false, true), "dead is dead")
+	T.ok(Talents.barrier_ready(-10.0, 100.0, false, true), "a lethal hit from above 20% still counts")
+	var hit := Talents.barrier_after_hit(30.0 - 40.0, 100.0, false, true)
+	T.ok(hit["triggered"] and hit["health"] == 1.0, "30 HP, 40 damage -> 1 HP with the barrier")
+	T.ok(not Talents.barrier_after_hit(-10.0, 100.0, true, true)["triggered"], "used barrier does not save")
+	T.ok(Talents.barrier_after_hit(-10.0, 100.0, false, true)["health"] == 1.0, "clamped to 1 so BACKUP stays unspent")
+	T.ok(Talents.barrier_after_hit(50.0, 100.0, false, true)["health"] == 50.0, "healthy hit untouched")
+
+func test_wrong_typed_profile_values() -> void:
+	_clean()
+	var cfg := ConfigFile.new()
+	cfg.set_value("profile", "bits", [1, 2])
+	cfg.set_value("profile", "runs", 7)
+	cfg.set_value("profile", "talents", {"bits": {"x": 1}, "barrier": 1})
+	cfg.set_value("profile", "owned", "nope")
+	cfg.save(TMP)
+	var p = Core.new()
+	p.path = TMP
+	T.ok(p.load_file(), "loads")
+	T.eq(p.bits, 0, "bad bits falls back to default")
+	T.eq(p.runs, 7, "good key kept")
+	T.ok(not p.talents.has("bits"), "bad rank dropped")
+	_clean()
+
+func test_unparseable_profile_is_backed_up() -> void:
+	_clean()
+	var bad := TMP + ".bad"
+	if FileAccess.file_exists(bad):
+		DirAccess.remove_absolute(bad)
+	var f := FileAccess.open(TMP, FileAccess.WRITE)
+	f.store_string("[profile\nbits = = =\n")
+	f.close()
+	var p = Core.new()
+	p.path = TMP
+	T.ok(not p.load_file(), "parse failure")
+	T.ok(FileAccess.file_exists(bad), "copied to .bad")
+	T.eq(FileAccess.get_file_as_string(bad), "[profile\nbits = = =\n", "backup is the original text")
+	DirAccess.remove_absolute(bad)
+	_clean()
 	var v := Talents.wall_kick_velocity(Vector3(0, -3, -8), Vector3(0, 0, 1), 6.5)
 	T.near(v.y, 6.5, 0.0001, "kick jumps")
 	T.ok(v.z > 0.0, "pushed off the wall")

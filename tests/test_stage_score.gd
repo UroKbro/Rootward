@@ -85,6 +85,43 @@ func test_records_best_per_folder() -> void:
 	DirAccess.remove_absolute(REC)
 
 
+func test_records_wrong_types_and_bad_file() -> void:
+	DirAccess.remove_absolute(REC)
+	var cfg := ConfigFile.new()
+	var k := Records.key_for("/a/b")
+	cfg.set_value(k, "total", [1])
+	cfg.set_value(k, "grade", 5)
+	cfg.set_value(k, "floors", 4)
+	cfg.set_value(k, "time", {"a": 1})
+	cfg.set_value(k, "victory", "yes")
+	cfg.save(REC)
+	var b := Records.new(REC).best("/a/b")
+	T.eq(b["total"], 0, "bad total -> default")
+	T.eq(b["grade"], "D", "bad grade -> default")
+	T.eq(b["floors"], 4, "good floors kept")
+	T.eq(b["time"], 0.0, "bad time -> default")
+	T.eq(b["victory"], false, "bad victory -> default")
+	var f := FileAccess.open(REC, FileAccess.WRITE)
+	f.store_string("[[[ nonsense")
+	f.close()
+	var bad := REC + ".bad"
+	DirAccess.remove_absolute(bad)
+	Records.new(REC)
+	T.ok(FileAccess.file_exists(bad), "unparseable records copied to .bad")
+	DirAccess.remove_absolute(bad)
+	DirAccess.remove_absolute(REC)
+
+
+func test_records_full_file_is_not_new_best() -> void:
+	DirAccess.remove_absolute(REC)
+	var r := Records.new(REC)
+	for i in Records.MAX_ENTRIES:
+		r.submit("/p/%d" % i, {"total": 10})
+	var res := r.submit("/p/overflow", {"total": 99})
+	T.ok(not res["new_best"], "a record that cannot be stored is not reported as new")
+	DirAccess.remove_absolute(REC)
+
+
 func test_game_stage_flow() -> void:
 	DirAccess.remove_absolute(REC)
 	var g := GameState.new()

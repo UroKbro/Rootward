@@ -64,12 +64,12 @@ boss waits. Each folder = a different run. Same folder = same layout (seeded by 
 - Ships as a real app window (Mac .app first) that can go fullscreen (F11 / Cmd+Ctrl+F / menu toggle),
   resizable window, remembers mode.
 - Full controller support (Xbox/PlayStation/Switch Pro via Godot joypad): move/look sticks, triggers
-  shoot/melee, all menus navigable with d-pad/stick + A/B, on-screen prompts switch between keyboard and
+  shoot, RB melee, all menus navigable with d-pad/stick + A/B, on-screen prompts switch between keyboard and
   controller glyphs (drawn as pixel text badges, e.g. [A] [RT]).
 - Melee weapons in addition to guns.
 - Upgrades, kept NOT confusing: exactly three in-run kinds plus one meta tree:
-  ITEMS (passive stat pickups, stack), CHARMS (equip max 3, each one clear effect), ABILITIES (2 slots,
-  Q/E or LB/RB, cooldown-based, from the plan's ability pool). TALENTS = a small permanent unlock tree
+  ITEMS (passive stat pickups, stack), CHARMS (equipped on a 6-notch grid, each costs 1-3 notches, one clear
+  effect), ABILITIES (3 slots: Q/E/R, or LB/Y/LT on a controller; cooldown-based, from the ability pool). TALENTS = a small permanent unlock tree
   bought between runs with "bits" earned from score. Every upgrade shows a one-line plain description.
 - One UI style used everywhere (menus, HUD, loading, pause, upgrade picks, end screens), expanded
   consistently: pixel panels with slanted corners, palette borders, Silkscreen font.
@@ -92,13 +92,13 @@ boss waits. Each folder = a different run. Same folder = same layout (seeded by 
 - NK supplied a reference HUD mock (docs/reference/hud_reference.png). Match its layout and density in our
   own pixel style:
   - Top-left: STAGE panel (stage x/y, folder name, run timer mm:ss.cc, threat line, enemy level, progress
-    bar) and an OBJECTIVES panel under it with checkboxes.
+    bar) and, under it, a slim single-line objective (built: no checkbox panel).
   - Top-centre: compact ITEMS bar (icons with stack counts) plus a [TAB] BUILD badge.
-  - Top-right: SCORE with $ and shard counters, and under it a STYLE panel showing rank letter, rank
-    name, points, a "stale" multiplier and a scrolling feed of style events (+VOID DASH +30 ...).
+  - Top-right: SCORE with $ and shard counters, and under it a compact style rank line (rank letter and name;
+    built per NK's request instead of a full STYLE panel).
   - Bottom-left: weapon line "N // NAME // MODE  charge%" with a status tag, a row of 4 small weapon
     chips, and an HP panel (heart, HP / max + shield, segmented bar, dash pips, [SHIFT] DASH).
-  - Bottom-right: COMBAT SKILLS row of square slots F / Q / E / R with key badges and short names, and a
+  - Bottom-right: COMBAT SKILLS row of square slots (melee, Q, E, R; R appears from the second boss on) with key badges and short names, and a
     HIDE HUD toggle.
 - Remove the controls hint text from the top-left (it moves to a CONTROLS page in the pause menu).
 - The inventory/loadout UI must be smaller and more compact.
@@ -106,6 +106,14 @@ boss waits. Each folder = a different run. Same folder = same layout (seeded by 
   billboards), with health bars above them, in the same palette.
 - Faster paced runs: quicker movement and combat, a visible run timer, style ranks that reward variety.
 - The top style rank uses our own name (not another game's name or trademark).
+
+## Status note: what is built differs from the older text above
+Where an older section above conflicts, the Nov 28 decisions and the shipped game win: compact style rank line
+(no STYLE panel), slim objective line, 6-notch charm grid, Q/E/R ability slots, melee on F / RB (not a trigger),
+LT as the R ability on a controller.
+
+## Open questions
+- Melee binding on controller to be confirmed by NK (built: RB; the older text above said triggers).
 
 ## Added by NK (Nov 28, 12:14 PM): arsenal expansion design (planned)
 NK's design document, kept verbatim in docs/reference/arsenal_design.md. Summary: rarity-tiered stacking

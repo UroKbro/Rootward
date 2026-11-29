@@ -3,6 +3,7 @@ extends RefCounted
 ## The key is a hash of the folder path, so no path is written to the file. Pure file logic, no scene tree.
 ## Loaded with: const Records := preload("res://scripts/world/records.gd")
 
+const CfgSafe := preload("res://scripts/world/cfg_safe.gd")
 const MAX_ENTRIES := 200
 
 var path: String
@@ -11,7 +12,7 @@ var _cfg := ConfigFile.new()
 
 func _init(save_path: String) -> void:
 	path = save_path
-	_cfg.load(path)
+	CfgSafe.load_or_backup(_cfg, path)
 
 
 static func key_for(folder_path: String) -> String:
@@ -24,11 +25,11 @@ func best(folder_path: String) -> Dictionary:
 	if not _cfg.has_section(k):
 		return {}
 	return {
-		"total": int(_cfg.get_value(k, "total", 0)),
-		"grade": String(_cfg.get_value(k, "grade", "D")),
-		"floors": int(_cfg.get_value(k, "floors", 0)),
-		"time": float(_cfg.get_value(k, "time", 0.0)),
-		"victory": bool(_cfg.get_value(k, "victory", false)),
+		"total": CfgSafe.get_int(_cfg, k, "total", 0),
+		"grade": CfgSafe.get_string(_cfg, k, "grade", "D"),
+		"floors": CfgSafe.get_int(_cfg, k, "floors", 0),
+		"time": CfgSafe.get_float(_cfg, k, "time", 0.0),
+		"victory": CfgSafe.get_bool(_cfg, k, "victory", false),
 	}
 
 
@@ -42,6 +43,7 @@ func submit(folder_path: String, run: Dictionary) -> Dictionary:
 		return res
 	var k := key_for(folder_path)
 	if not _cfg.has_section(k) and _cfg.get_sections().size() >= MAX_ENTRIES:
+		res["new_best"] = false
 		return res # a full file keeps its old records; the run still shows on the end screen
 	_cfg.set_value(k, "total", total)
 	_cfg.set_value(k, "grade", String(run.get("grade", "D")))

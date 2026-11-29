@@ -3,6 +3,7 @@ extends RefCounted
 const T := preload("res://tests/t.gd")
 const Scanner := preload("res://scripts/world/scanner.gd")
 const Digest := preload("res://scripts/world/digest.gd")
+const GameState := preload("res://scripts/game_state.gd")
 
 var root := ""
 
@@ -218,6 +219,35 @@ func test_digest() -> void:
 	var s2 := Digest.summarize(tree, [tree, hid])
 	T.eq(s2["floors"][1]["name"], "(hidden)", "hidden floor name")
 	T.ok(JSON.stringify(s2).find(".stash") == -1, "hidden name absent 2")
+	_cleanup()
+
+func test_hidden_subtree_inherits_hidden() -> void:
+	root = "/tmp/rootward_scan_fixture"
+	_cleanup()
+	_mk(".cache/a/b/1.bin", 1)
+	_mk(".cache/a/b/2.bin", 1)
+	_mk(".cache/a/b/3.bin", 1)
+	_mk("docs/x.txt", 1)
+	var tree := Scanner.scan(root)
+	var a := _find(_find(tree, ".cache"), "a")
+	var b := _find(a, "b")
+	T.ok(a["hidden"] and b["hidden"], "children of a hidden folder are hidden")
+	T.ok(b["files"][0]["hidden"], "files in a hidden folder are hidden")
+	var path := Scanner.pick_start_path(tree)
+	T.eq(path[0]["name"], "docs", "visible child preferred over the bigger hidden one")
+	T.eq(path.size(), 2, "does not enter .cache")
+	_cleanup()
+	# only a hidden subtree: it can be entered, but nothing reaches the digest or display_name
+	_mk(".cache/a/b/1.bin", 1)
+	var t2 := Scanner.scan(root)
+	var run := Scanner.pick_start_path(t2)
+	T.eq(run.size(), 4, "falls back into the hidden subtree")
+	for n in run.slice(0, 3):
+		T.eq(GameState.display_name(n), "HIDDEN", "display_name masks %s" % "node")
+	var rr := run.duplicate()
+	rr.reverse()
+	var json := JSON.stringify(Digest.summarize(t2, rr))
+	T.ok(json.find("\"a\"") == -1 and json.find("\"b\"") == -1 and json.find(".cache") == -1, "digest has no hidden names")
 	_cleanup()
 
 func test_dot_named_root_is_hidden() -> void:

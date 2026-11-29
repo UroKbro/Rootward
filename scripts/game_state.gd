@@ -314,9 +314,9 @@ func end_run(victory: bool) -> void:
 		"ending": Story.ending(bible) if victory else "",
 		"record": {"new_best": false, "previous": 0, "best": 0},
 	}
+	_award_run_bits(victory) # first: a records problem must never cost the player the payout
 	if _records_on():
 		last_result["record"] = submit_record()
-	_award_run_bits(victory)
 
 
 ## Bits = score / 100 (+BITS talent), paid once per run; also records the "win" achievement.

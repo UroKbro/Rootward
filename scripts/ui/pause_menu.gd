@@ -20,7 +20,7 @@ signal camera_changed(third_person: bool)
 const CONTROL_ROWS := [
 	["MOVE", "move"], ["LOOK", "look"], ["JUMP", "jump"], ["DASH", "dash"],
 	["SHOOT", "shoot"], ["MELEE", "melee"], ["ABILITY 1", "ability_1"], ["ABILITY 2", "ability_2"], ["ALT FIRE", "alt_fire"],
-	["WEAPON", "weapon_select"], ["NEXT WEAPON", "weapon_next"], ["CAMERA", "camera_toggle"], ["INTERACT", "interact"],
+	["WEAPON", "weapon_select"], ["NEXT WEAPON", "weapon_next"], ["CAMERA", "camera_toggle"], ["ABILITY 3", "ability_3"],
 	["BUILD", "loadout"], ["HIDE HUD", "hide_hud"], ["PAUSE", "pause"], ["FULLSCREEN", "fullscreen_toggle"],
 ]
 const TABS := [["graphics", "GRAPHICS"], ["audio", "AUDIO"], ["input", "INPUT"], ["loadout", "BUILD"], ["controls", "CONTROLS"]]

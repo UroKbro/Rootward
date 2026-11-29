@@ -925,6 +925,11 @@ func _enter_portal() -> void:
 	enemies.active = false
 	projectiles.active = false
 	_set_boss_active(false)
+	# Nothing may score after the run score is saved (mines, arcs, black holes, element ticks).
+	weapons.active = false
+	abilities.active = false
+	arsenal.active = false
+	elements.active = false
 	_save_run_score()
 	hud.show_banner("FLOOR CLEAR", NeonPalette.MINT)
 	_flash = 1.0
@@ -1113,6 +1118,11 @@ func _run_forge() -> void:
 
 
 func _run_ability_pick() -> void:
+	# Never open over the pause menu: wait until the player closes it (closing it unpauses the floor).
+	while menu.visible:
+		await get_tree().process_frame
+	if _over:
+		return
 	await _run_pick("ability", true)
 
 

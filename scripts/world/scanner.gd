@@ -78,7 +78,7 @@ static func _scan_dir(node: Dictionary, state: Dictionary) -> void:
 			"ext": fname.trim_prefix(".").get_extension().to_lower(),
 			"size": FileAccess.get_size(fpath),
 			"mtime": FileAccess.get_modified_time(fpath),
-			"hidden": fname.begins_with("."),
+			"hidden": node["hidden"] or fname.begins_with("."),
 		})
 		node["file_count"] += 1
 	node["subtree_files"] = node["file_count"]
@@ -92,7 +92,7 @@ static func _scan_dir(node: Dictionary, state: Dictionary) -> void:
 			continue
 		if not _take(state):
 			break
-		var child := _new_node(dname, node["path"].path_join(dname), node["depth"] + 1, dname.begins_with("."))
+		var child := _new_node(dname, node["path"].path_join(dname), node["depth"] + 1, node["hidden"] or dname.begins_with("."))
 		if child["depth"] < state["max_depth"]:
 			_scan_dir(child, state)
 		node["dirs"].append(child)
@@ -104,7 +104,14 @@ static func pick_start_path(tree: Dictionary) -> Array:
 	var levels := 0
 	while levels < 12:
 		var best := {}
+		# Prefer visible children; a hidden child is only entered when no visible one has files.
+		var visible_has := false
 		for c in cur["dirs"]:
+			if not c["hidden"] and c["subtree_files"] > 0:
+				visible_has = true
+		for c in cur["dirs"]:
+			if visible_has and c["hidden"]:
+				continue
 			if best.is_empty() or c["subtree_files"] > best["subtree_files"] \
 					or (c["subtree_files"] == best["subtree_files"] and String(c["name"]) < String(best["name"])):
 				best = c

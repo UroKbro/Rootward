@@ -96,7 +96,10 @@ func take_damage(amount: int) -> void:
 	if Game.loadout.has_charm("engine"):
 		_engine_t = IM.ENGINE_TIME
 	damaged.emit(amount)
-	if Talents.barrier_ready(health, max_health, barrier_used, Game.loadout.fx.get("barrier", false)):
+	# EMERGENCY BARRIER outranks death and BACKUP: a hit that would drop HP under 20% (even to 0) leaves 1 HP.
+	var bar := Talents.barrier_after_hit(health, max_health, barrier_used, Game.loadout.fx.get("barrier", false))
+	if bar["triggered"]:
+		health = bar["health"]
 		barrier_used = true
 		invuln = Talents.BARRIER_TIME
 		barrier_raised.emit()
@@ -331,17 +334,20 @@ func look_at_point(target: Vector3) -> void:
 
 func _physics_process(delta: float) -> void:
 	_clock += delta
-	_engine_t = maxf(_engine_t - delta, 0.0)
-	if abilities != null and abilities.stim_active():
-		_dash_charges = max_dash # OVERCLOCK STIM: infinite dash
-		_dash_timer = 0.0
-	var dt := AM.dash_tick(_dash_charges, max_dash, _dash_timer, dash_cooldown, delta)
-	_dash_charges = dt["charges"]
-	_dash_timer = dt["timer"]
-	invuln = maxf(invuln - delta, 0.0)
-	_since_hit += delta
-	if _since_hit > SHIELD_REGEN_DELAY:
-		shield = minf(max_shield, shield + SHIELD_REGEN_RATE * delta)
+	# Timers, dash recharge and shield regen only run while the player has control (a pause / pick screen freezes them).
+	var ticking := input_enabled
+	if ticking:
+		_engine_t = maxf(_engine_t - delta, 0.0)
+		if abilities != null and abilities.stim_active():
+			_dash_charges = max_dash # OVERCLOCK STIM: infinite dash
+			_dash_timer = 0.0
+		var dt := AM.dash_tick(_dash_charges, max_dash, _dash_timer, dash_cooldown, delta)
+		_dash_charges = dt["charges"]
+		_dash_timer = dt["timer"]
+		invuln = maxf(invuln - delta, 0.0)
+		_since_hit += delta
+		if _since_hit > SHIELD_REGEN_DELAY:
+			shield = minf(max_shield, shield + SHIELD_REGEN_RATE * delta)
 	_swallow = Inputs.gate_step(_swallow, _gated_held())
 	var acting := input_enabled and not _swallow
 	if weapons != null:

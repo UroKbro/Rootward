@@ -67,6 +67,14 @@ var _tip_i := 0
 var _thread: Thread
 var _mutex := Mutex.new()
 var _scan_count := 0
+## Waiting for a slow local model: after SKIP_HINT_AFTER_S a hint shows and any key uses the offline story.
+const SKIP_HINT_AFTER_S := 3.0
+signal _story_finished
+var _skip_hint: Label
+var _waiting_model := false
+var _skip_requested := false
+var _wait_t := 0.0
+var _gen_result := {}
 
 
 func _ready() -> void:
@@ -135,6 +143,9 @@ func _build() -> void:
 	_tip = UiKit.label("", 16, NeonPalette.MINT)
 	_tip.autowrap_mode = TextServer.AUTOWRAP_WORD
 	box.add_child(_tip)
+	_skip_hint = UiKit.label("", 16, NeonPalette.VIOLET)
+	_skip_hint.custom_minimum_size = Vector2(0, 24) # keeps its row, so the layout does not jump when it appears
+	box.add_child(_skip_hint)
 	_build_model_panel(box)
 
 
@@ -177,6 +188,9 @@ func _input(event: InputEvent) -> void:
 	var pressed: bool = (event is InputEventKey and event.pressed and not event.echo) \
 		or (event is InputEventJoypadButton and event.pressed) \
 		or (event is InputEventMouseButton and event.pressed)
+	if pressed and _waiting_model and _wait_t >= SKIP_HINT_AFTER_S and not _skip_requested:
+		_skip_requested = true
+		_story_finished.emit()
 	if pressed and _story_text != "":
 		_story_t = 1.0e6
 	if pressed and _art != null:
@@ -185,6 +199,9 @@ func _input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
+	if _waiting_model:
+		_wait_t += delta
+		_skip_hint.text = "PRESS ANY KEY TO SKIP" if _wait_t >= SKIP_HINT_AFTER_S and not _skip_requested else ""
 	_shown = move_toward(_shown, _target, delta * 1.5)
 	_tip.text = TIPS[(_tip_i + int(_t / 2.5)) % TIPS.size()]
 	_story_t += delta
@@ -306,9 +323,18 @@ func _write_story() -> void:
 		_model_tag.text = model.to_upper() if ok else "OFFLINE STORY"
 		_model_tag.add_theme_color_override("font_color", NeonPalette.MINT if ok else NeonPalette.ORANGE))
 	var t0 := _now()
-	var res: Dictionary = await client.generate(endpoint, Bible.request_body(model, digest))
+	_gen_result = {}
+	_wait_t = 0.0
+	_skip_requested = false
+	_waiting_model = true
+	_run_generate(client, endpoint, Bible.request_body(model, digest))
+	if _gen_result.is_empty(): # generate may return at once (bad endpoint) before we start waiting
+		await _story_finished
+	_waiting_model = false
+	_skip_hint.text = ""
+	var res: Dictionary = _gen_result if not _skip_requested else {"ok": false, "reason": "skipped"}
 	var elapsed := _now() - t0
-	client.queue_free()
+	client.queue_free() # also cancels a request still in flight
 	if res["ok"]:
 		Game.apply_story(res["bible"], model)
 	else:
@@ -319,6 +345,13 @@ func _write_story() -> void:
 		var fast: bool = elapsed < FALLBACK_BUDGET_S and not res["ok"] and Game.bible.get("source", "") == "offline"
 		print("SMOKE story fallback (closed port) in ", snappedf(elapsed, 0.001), " s source ", Game.bible.get("source", ""),
 			" reason '", res["reason"], "' ", "OK" if fast else "FAIL (expect offline in < %s s)" % FALLBACK_BUDGET_S)
+
+
+func _run_generate(client: Node, endpoint: String, body: Dictionary) -> void:
+	var r: Dictionary = await client.generate(endpoint, body)
+	if not _skip_requested:
+		_gen_result = r
+		_story_finished.emit()
 
 
 func _next_floor() -> void:
