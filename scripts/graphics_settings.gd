@@ -6,6 +6,8 @@ const Inputs := preload("res://scripts/input_setup.gd")
 signal changed
 
 const SAVE_PATH := "user://settings.cfg"
+## Where this instance reads and writes (tests point it at a temp file).
+var save_path := SAVE_PATH
 
 const PRESETS := {
 	"Low": {
@@ -44,9 +46,26 @@ const SENS_STEP := 0.25
 var sensitivity := 1.0
 var rumble := true
 var fullscreen := false
+## Volumes 0..1 (master / music / sfx), field of view in degrees, and the 1st/3rd person camera preference.
+const VOL_STEP := 0.1
+const FOV_MIN := 70.0
+const FOV_MAX := 110.0
+const FOV_STEP := 5.0
+const FOV_DEFAULT := 90.0
+var master_vol := 0.8
+var music_vol := 0.7
+var sfx_vol := 0.9
+var fov := FOV_DEFAULT
+var third_person := false
+
+
+var persist := true ## false in screenshot mode (--shots=): nothing is written to settings.cfg
 
 
 func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--shots="):
+			persist = false
 	_load()
 	apply()
 	apply_window()
@@ -106,6 +125,40 @@ func set_rumble(on: bool) -> void:
 	_save()
 
 
+static func clamp_vol(v: float) -> float:
+	return clampf(snappedf(v, VOL_STEP), 0.0, 1.0)
+
+
+## bus is "master", "music" or "sfx".
+func set_volume(bus: String, v: float) -> void:
+	v = clamp_vol(v)
+	match bus:
+		"master": master_vol = v
+		"music": music_vol = v
+		"sfx": sfx_vol = v
+		_: return
+	_save()
+	changed.emit()
+
+
+func volume(bus: String) -> float:
+	match bus:
+		"master": return master_vol
+		"music": return music_vol
+		_: return sfx_vol
+
+
+func set_fov(v: float) -> void:
+	fov = clampf(snappedf(v, FOV_STEP), FOV_MIN, FOV_MAX)
+	_save()
+	changed.emit()
+
+
+func set_third_person(on: bool) -> void:
+	third_person = on
+	_save()
+
+
 func set_fullscreen(on: bool) -> void:
 	fullscreen = on
 	apply_window()
@@ -137,7 +190,7 @@ func apply_window() -> void:
 
 func _load() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+	if cfg.load(save_path) != OK:
 		preset = _default_preset()
 		return
 	preset = cfg.get_value("graphics", "preset", _default_preset())
@@ -148,17 +201,29 @@ func _load() -> void:
 	rumble = bool(cfg.get_value("input", "rumble", true))
 	Inputs.rumble_enabled = rumble
 	fullscreen = bool(cfg.get_value("window", "fullscreen", false))
+	master_vol = clamp_vol(float(cfg.get_value("audio", "master", 0.8)))
+	music_vol = clamp_vol(float(cfg.get_value("audio", "music", 0.7)))
+	sfx_vol = clamp_vol(float(cfg.get_value("audio", "sfx", 0.9)))
+	fov = clampf(snappedf(float(cfg.get_value("view", "fov", FOV_DEFAULT)), FOV_STEP), FOV_MIN, FOV_MAX)
+	third_person = bool(cfg.get_value("view", "third_person", false))
 
 
 func _save() -> void:
+	if not persist:
+		return # --shots= never writes the real settings file
 	var cfg := ConfigFile.new()
-	cfg.load(SAVE_PATH) # keep sections other systems may add
+	cfg.load(save_path) # keep sections other systems may add
 	cfg.set_value("graphics", "preset", preset)
 	cfg.set_value("graphics", "overrides", overrides)
 	cfg.set_value("input", "sensitivity", sensitivity)
 	cfg.set_value("input", "rumble", rumble)
 	cfg.set_value("window", "fullscreen", fullscreen)
-	cfg.save(SAVE_PATH)
+	cfg.set_value("audio", "master", master_vol)
+	cfg.set_value("audio", "music", music_vol)
+	cfg.set_value("audio", "sfx", sfx_vol)
+	cfg.set_value("view", "fov", fov)
+	cfg.set_value("view", "third_person", third_person)
+	cfg.save(save_path)
 
 
 ## First-launch guess from the GPU name. Apple Pro/Max/Ultra chips get High.

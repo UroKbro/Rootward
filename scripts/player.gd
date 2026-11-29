@@ -85,7 +85,12 @@ func take_damage(amount: int) -> void:
 	_since_hit = 0.0
 	invuln = 0.35
 	var to_shield := minf(shield, amount)
+	var had_shield := shield > 0.0
 	shield -= to_shield
+	if had_shield and shield <= 0.0:
+		Audio.sfx("shield_break")
+	else:
+		Audio.sfx("player_hurt")
 	health -= amount - to_shield
 	IM.log_push(damage_log, _clock, float(amount) - to_shield, to_shield)
 	if Game.loadout.has_charm("engine"):
@@ -103,6 +108,7 @@ func take_damage(amount: int) -> void:
 			backed_up.emit()
 			return
 		health = 0.0
+		Audio.sfx("player_die")
 		died.emit()
 
 
@@ -217,13 +223,13 @@ func _ready() -> void:
 	arm.add_excluded_object(get_rid())
 	pivot.add_child(arm)
 	camera = Camera3D.new()
-	camera.fov = 90.0
+	camera.fov = Graphics.fov
 	camera.near = 0.05
 	camera.far = 200.0
 	arm.add_child(camera)
 	camera.make_current()
 	_build_body()
-	_apply_view(false)
+	_apply_view(Graphics.third_person)
 
 
 ## Chunky low-poly runner in the selected skin (scripts/meta/skins.gd). Only shown in third person.
@@ -243,6 +249,7 @@ func set_skin(id: String) -> void:
 
 func toggle_view() -> void:
 	_apply_view(not third_person)
+	Graphics.set_third_person(third_person)
 
 
 func _apply_view(tp: bool) -> void:
@@ -368,6 +375,8 @@ func _physics_process(delta: float) -> void:
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
 	var on_floor := is_on_floor()
 	_since_landed = Pace.landed_tick(_since_landed, on_floor, _was_on_floor, delta)
+	if on_floor and not _was_on_floor:
+		Audio.sfx("land")
 	_was_on_floor = on_floor
 	if on_floor:
 		# No speed loss right after landing (bunny-hop window); then friction / overspeed drag.
@@ -386,6 +395,7 @@ func _physics_process(delta: float) -> void:
 		var du := AM.dash_use(_dash_charges, _dash_timer, dash_cooldown)
 		_dash_charges = du["charges"]
 		_dash_timer = du["timer"]
+		Audio.sfx("dash")
 		dashed.emit()
 
 	# WALL-KICK: jump off a wall in mid-air, up to 3 times until you land.
@@ -394,6 +404,7 @@ func _physics_process(delta: float) -> void:
 	elif acting and Game.loadout.fx.get("wall_kick", false) and _kicks < Talents.WALL_KICKS \
 			and is_on_wall() and Input.is_action_just_pressed("jump"):
 		_kicks += 1
+		Audio.sfx("jump", 1.2)
 		var kv := Talents.wall_kick_velocity(velocity, get_wall_normal(), jump_velocity)
 		hv = Vector3(kv.x, 0.0, kv.z)
 		velocity.y = kv.y
@@ -404,6 +415,7 @@ func _physics_process(delta: float) -> void:
 	if is_on_floor():
 		if acting and Input.is_action_pressed("jump"):
 			velocity.y = jump_velocity
+			Audio.sfx("jump")
 	elif _slamming:
 		velocity.y = -SLAM_SPEED
 		velocity.x *= 0.9
@@ -430,9 +442,12 @@ func _physics_process(delta: float) -> void:
 	# Light head bob and a FOV kick while dashing.
 	var speed := Vector2(velocity.x, velocity.z).length()
 	if is_on_floor() and speed > 0.5:
+		var step_before := floorf(_bob_t / PI)
 		_bob_t += delta * speed * 1.4
+		if floorf(_bob_t / PI) != step_before:
+			Audio.sfx("footstep", randf_range(0.9, 1.1))
 	camera.position.y = sin(_bob_t) * 0.04 * clampf(speed / max_speed, 0.0, 1.0) * (0.0 if third_person else 1.0)
 	# Simple run lean on the third-person body.
 	body_visual.rotation.x = lerpf(body_visual.rotation.x, -clampf(speed / max_speed, 0.0, 1.5) * 0.12, 1.0 - exp(-8.0 * delta))
-	var target_fov := 90.0 + clampf((speed - max_speed) * 1.2, 0.0, 14.0)
+	var target_fov := Graphics.fov + clampf((speed - max_speed) * 1.2, 0.0, 14.0)
 	camera.fov = lerpf(camera.fov, target_fov, 1.0 - exp(-10.0 * delta))

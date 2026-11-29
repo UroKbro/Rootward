@@ -36,7 +36,7 @@ const ForgeMath := preload("res://scripts/world/forge_math.gd")
 const ElementsScript := preload("res://scripts/elements.gd")
 const Skins := preload("res://scripts/meta/skins.gd")
 const Talents := preload("res://scripts/meta/talents.gd")
-const LoadoutPage := preload("res://scripts/ui/loadout_page.gd")
+const PauseMenu := preload("res://scripts/ui/pause_menu.gd")
 const Defs := preload("res://scripts/upgrades/defs.gd")
 const Loadout := preload("res://scripts/upgrades/loadout.gd")
 const AM := preload("res://scripts/world/ability_math.gd")
@@ -98,15 +98,6 @@ const ABILITY_KILL_WINDOW := 1.5
 var _since_dash := 99.0
 var _since_ability := 99.0
 var _last_ability := ""
-var _gfx_page: Control
-var _menu_hint: Label
-var _sens_label: Label
-var _rumble_btn: Button
-var _loadout_box: VBoxContainer
-var _tab_gfx: Button
-var _tab_loadout: Button
-var _tab_controls: Button
-var _controls_page: VBoxContainer
 var kit_demo: Control
 var end_screen: Control
 
@@ -128,6 +119,7 @@ var _rng := RandomNumberGenerator.new()
 var _t := 0.0
 var _flash := 0.0
 var _anim_paused := false
+var _last_rank := -1 ## style rank last frame (rank_up sound)
 var _over := false # died or leaving: no more portal/death handling
 var _shots := false
 
@@ -155,6 +147,7 @@ func _ready() -> void:
 		boss_arena = floor_data["boss_arena"]
 		wall_h = BOSS_WALL_H
 	Graphics.set_era(float(Game.floor_index) / maxf(1.0, Game.run_length() - 1.0))
+	Audio.music("floor")
 
 	_build_environment()
 	_build_raycast_layer()
@@ -474,6 +467,7 @@ func _build_enemies() -> void:
 
 func _on_enemy_killed(pos: Vector3, col: Color, points: int, family: String) -> void:
 	var lo = Game.loadout
+	Audio.sfx("enemy_die", randf_range(0.9, 1.1))
 	var label := family.to_upper() + " DOWN"
 	if melee_active:
 		floor_melee_kills += 1
@@ -565,7 +559,9 @@ func _build_weapons() -> void:
 	abilities.failed.connect(func(text: String): hud.show_banner(text, NeonPalette.CYAN))
 	abilities.used.connect(func(_slot: int, id: String):
 		_since_ability = 0.0
-		_last_ability = id)
+		_last_ability = id
+		Audio.sfx("ability_use"))
+	pickups.gold_picked.connect(func(_a: int, _p: Vector3): Audio.sfx("coin"))
 	player.abilities = abilities
 	player.backed_up.connect(func():
 		_flash = 1.0
@@ -592,9 +588,11 @@ func _unlocked_banner(ids: Array) -> void:
 
 func _on_pickup(kind: String, weapon: String, pos: Vector3) -> void:
 	if kind == "orb":
+		Audio.sfx("pickup", 0.8)
 		_flash = maxf(_flash, 0.25)
 		return
 	if kind == "chest":
+		Audio.sfx("chest_open")
 		var crng := RandomNumberGenerator.new()
 		crng.seed = hash([Game.run_seed, Game.floor_index, "chestgold"])
 		pickups.drop_gold_pile(pos, ForgeMath.chest_gold(crng))
@@ -603,12 +601,14 @@ func _on_pickup(kind: String, weapon: String, pos: Vector3) -> void:
 		_flash = 0.6
 		return
 	if kind == "melee":
+		Audio.sfx("item_pickup")
 		var md: Dictionary = Defs.MELEE[weapon]
 		shards.register(pos, md["color"], 100, "%s ONLINE" % md["name"])
 		Game.style.add_event("pickup", "pickup", 1, "%s ONLINE" % md["name"])
 		hud.show_banner("%s EQUIPPED" % md["name"], md["color"])
 		_flash = 0.8
 		return
+	Audio.sfx("pickup")
 	var def: Dictionary = WeaponsScript.DEFS[weapon]
 	Game.style.add_event("pickup", "pickup", 1, "%s %s" % [def["name"], "AMMO" if kind == "ammo" else "ONLINE"])
 	if kind == "ammo":
@@ -738,18 +738,24 @@ func _start_boss() -> void:
 	boss.phase_changed.connect(_on_boss_phase)
 	boss.defeated.connect(_on_boss_defeated)
 	hud.set_boss(boss)
+	Audio.sfx("door_seal")
+	Audio.sfx("boss_intro")
+	Audio.music("boss")
 	hud.show_boss_intro(boss.boss_name, boss.title, boss.color, BossScript.INTRO_TIME, boss.intro, boss.taunt)
 	_flash = 0.6
 	_update_objective()
 
 
 func _on_boss_phase(phase: int) -> void:
+	Audio.sfx("boss_phase")
 	_flash = 0.8
 	hud.show_banner("OVERCLOCK %d" % (phase + 1), NeonPalette.HOT_PINK)
 
 
 func _on_boss_defeated(pos: Vector3, color: Color) -> void:
 	boss_down = true
+	Audio.sfx("boss_die")
+	Audio.music("floor")
 	_unlocked_banner(Game.record_event("boss"))
 	shards.register(pos, color, 1000, "BOSS DOWN")
 	pickups.drop_gold_pile(pos, ForgeMath.BOSS_GOLD) # 50 $
@@ -805,127 +811,19 @@ func _build_ui() -> void:
 	hud.snap_score()
 	shards.collected.connect(_on_shard_collected)
 
-	menu = PanelContainer.new()
-	menu.add_theme_stylebox_override("panel", UiKit.panel_style(NeonPalette.HOT_PINK))
-	menu.set_anchors_preset(Control.PRESET_CENTER)
-	menu.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	menu.grow_vertical = Control.GROW_DIRECTION_BOTH
-	menu.visible = false
+	menu = PauseMenu.new()
+	menu.setup(true)
 	ui_layer.add_child(menu)
-	var box := VBoxContainer.new()
-	box.custom_minimum_size = Vector2(360, 0)
-	box.add_theme_constant_override("separation", 12)
-	menu.add_child(box)
-	var title := UiKit.label("PAUSED", 32, NeonPalette.YELLOW)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	box.add_child(title)
-	var tabs := HBoxContainer.new()
-	tabs.alignment = BoxContainer.ALIGNMENT_CENTER
-	tabs.add_theme_constant_override("separation", 8)
-	box.add_child(tabs)
-	_tab_gfx = UiKit.button("GRAPHICS", NeonPalette.HOT_PINK)
-	_tab_gfx.custom_minimum_size = Vector2(160, 40)
-	_tab_gfx.pressed.connect(_show_tab.bind("graphics"))
-	tabs.add_child(_tab_gfx)
-	_tab_loadout = UiKit.button("BUILD", NeonPalette.HOT_PINK)
-	_tab_loadout.custom_minimum_size = Vector2(160, 40)
-	_tab_loadout.pressed.connect(_show_tab.bind("loadout"))
-	tabs.add_child(_tab_loadout)
-	_tab_controls = UiKit.button("CONTROLS", NeonPalette.HOT_PINK)
-	_tab_controls.custom_minimum_size = Vector2(160, 40)
-	_tab_controls.pressed.connect(_show_tab.bind("controls"))
-	tabs.add_child(_tab_controls)
-	for t in [_tab_gfx, _tab_loadout, _tab_controls]:
-		(t as Button).add_theme_font_size_override("font_size", 16)
-	var pbox := VBoxContainer.new()
-	pbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(pbox)
-	_gfx_page = VBoxContainer.new()
-	_gfx_page.add_theme_constant_override("separation", 12)
-	pbox.add_child(_gfx_page)
-	var gl := UiKit.label("GRAPHICS", 16, NeonPalette.VIOLET)
-	gl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_gfx_page.add_child(gl)
-	var row := HBoxContainer.new()
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 8)
-	_gfx_page.add_child(row)
-	for p in Graphics.PRESET_ORDER:
-		var b := UiKit.button(p)
-		b.custom_minimum_size = Vector2(104, 40)
-		b.pressed.connect(Graphics.set_preset.bind(p))
-		row.add_child(b)
-	var note := UiKit.label("Presets change sharpness and effects,\nnever the art style.", 16, NeonPalette.CREAM)
-	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_gfx_page.add_child(note)
-	_build_input_settings(_gfx_page)
-	_loadout_box = VBoxContainer.new()
-	_loadout_box.add_theme_constant_override("separation", 2)
-	_loadout_box.visible = false
-	pbox.add_child(_loadout_box)
-	_controls_page = VBoxContainer.new()
-	_controls_page.add_theme_constant_override("separation", 8)
-	_controls_page.visible = false
-	pbox.add_child(_controls_page)
-	var resume := UiKit.button("RESUME", NeonPalette.MINT)
-	resume.name = "Resume"
-	resume.pressed.connect(_toggle_menu)
-	box.add_child(resume)
-	var quit := UiKit.button("MAIN MENU", NeonPalette.CYAN)
-	quit.pressed.connect(func(): Game.goto_menu())
-	box.add_child(quit)
-	_menu_hint = UiKit.label("", 16, NeonPalette.VIOLET)
-	_menu_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	box.add_child(_menu_hint)
+	menu.resume_pressed.connect(_toggle_menu)
+	menu.quit_pressed.connect(func(): Game.goto_menu())
+	menu.camera_changed.connect(func(tp: bool):
+		if player.third_person != tp:
+			player.toggle_view())
 
 	# Screenshot-only overlay showing the UI kit.
 	kit_demo = _build_kit_demo()
 	kit_demo.visible = false
 	ui_layer.add_child(kit_demo)
-
-
-## Look sensitivity (- / +) and the rumble toggle, under the graphics presets. Saved with them.
-func _build_input_settings(page: VBoxContainer) -> void:
-	var il := UiKit.label("INPUT", 16, NeonPalette.VIOLET)
-	il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	page.add_child(il)
-	var row := HBoxContainer.new()
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 8)
-	page.add_child(row)
-	var minus := UiKit.button("-")
-	minus.name = "SensDown"
-	minus.custom_minimum_size = Vector2(56, 40)
-	minus.pressed.connect(func(): _bump_sensitivity(-Graphics.SENS_STEP))
-	row.add_child(minus)
-	_sens_label = UiKit.label("", 16, NeonPalette.CREAM)
-	_sens_label.custom_minimum_size = Vector2(176, 0)
-	_sens_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_sens_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	row.add_child(_sens_label)
-	var plus := UiKit.button("+")
-	plus.name = "SensUp"
-	plus.custom_minimum_size = Vector2(56, 40)
-	plus.pressed.connect(func(): _bump_sensitivity(Graphics.SENS_STEP))
-	row.add_child(plus)
-	_rumble_btn = UiKit.button("")
-	_rumble_btn.name = "Rumble"
-	_rumble_btn.custom_minimum_size = Vector2(0, 40)
-	_rumble_btn.pressed.connect(func():
-		Graphics.set_rumble(not Graphics.rumble)
-		_refresh_input_settings())
-	page.add_child(_rumble_btn)
-	_refresh_input_settings()
-
-
-func _bump_sensitivity(step: float) -> void:
-	Graphics.set_sensitivity(Graphics.sensitivity + step)
-	_refresh_input_settings()
-
-
-func _refresh_input_settings() -> void:
-	_sens_label.text = "SENSITIVITY %.2f" % Graphics.sensitivity
-	_rumble_btn.text = "RUMBLE  %s" % ("ON" if Graphics.rumble else "OFF")
 
 
 func _build_kit_demo() -> Control:
@@ -975,6 +873,8 @@ func _update_objective() -> void:
 
 
 func _unlock_portal() -> void:
+	if not unlocked:
+		Audio.sfx("portal_open")
 	unlocked = true
 	_portal_sprite.texture = _tex_open
 	(_portal_ring.material_override as StandardMaterial3D).albedo_color = NeonPalette.MINT
@@ -1018,6 +918,7 @@ func _show_results(res: Dictionary) -> void:
 
 
 func _enter_portal() -> void:
+	Audio.sfx("portal_enter")
 	_floor_shards = shards.collected_count # before _save_run_score hands them to the run
 	_over = true
 	player.input_enabled = false
@@ -1082,7 +983,7 @@ func _input(event: InputEvent) -> void:
 	if menu.visible and event is InputEventJoypadButton:
 		return # d-pad down navigates the open menu; the pad opens BUILD only from gameplay
 	get_viewport().set_input_as_handled()
-	if menu.visible and _loadout_box.visible:
+	if menu.visible and menu.page_visible("loadout"):
 		_toggle_menu()
 	elif menu.visible:
 		_show_tab("loadout")
@@ -1104,9 +1005,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _on_device_changed(_dev: String) -> void:
 	if menu != null and menu.visible:
-		_menu_hint.text = _menu_hint_text()
-		if _controls_page.visible:
-			_build_controls_page()
+		menu.set_hint(_menu_hint_text())
+		menu.on_device_changed()
 
 
 func _menu_hint_text() -> String:
@@ -1121,9 +1021,10 @@ func _toggle_menu() -> void:
 	menu.visible = not menu.visible
 	_set_paused(menu.visible)
 	if menu.visible:
-		_show_tab("graphics")
-		_menu_hint.text = _menu_hint_text()
-		(menu.find_child("Resume", true, false) as Control).grab_focus()
+		Audio.sfx("menu_open")
+		menu.open(_menu_hint_text())
+	else:
+		Audio.sfx("ui_back")
 
 
 ## Freezes (or resumes) the whole floor: player input, weapons, abilities, enemies, bolts, boss.
@@ -1143,49 +1044,7 @@ func _set_paused(paused: bool) -> void:
 
 
 func _show_tab(tab: String) -> void:
-	_gfx_page.visible = tab == "graphics"
-	_loadout_box.visible = tab == "loadout"
-	_controls_page.visible = tab == "controls"
-	if tab == "loadout":
-		Game.loadout.unseen = false
-		LoadoutPage.build(_loadout_box, Game.loadout)
-	elif tab == "controls":
-		_build_controls_page()
-
-
-## [label, action] rows of the CONTROLS page; badges come from UiKit.prompt_badge (follow the device).
-const CONTROL_ROWS := [
-	["MOVE", "move"], ["LOOK", "look"], ["JUMP", "jump"], ["DASH", "dash"],
-	["SHOOT", "shoot"], ["MELEE", "melee"], ["ABILITY 1", "ability_1"], ["ABILITY 2", "ability_2"], ["ALT FIRE", "alt_fire"],
-	["WEAPON", "weapon_select"], ["NEXT WEAPON", "weapon_next"], ["CAMERA", "camera_toggle"], ["INTERACT", "interact"],
-	["BUILD", "loadout"], ["HIDE HUD", "hide_hud"], ["PAUSE", "pause"], ["FULLSCREEN", "fullscreen_toggle"],
-]
-
-
-func _build_controls_page() -> void:
-	for c in _controls_page.get_children():
-		_controls_page.remove_child(c)
-		c.queue_free()
-	var head := UiKit.label("CONTROLS", 16, NeonPalette.VIOLET)
-	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_controls_page.add_child(head)
-	var grid := GridContainer.new()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 6)
-	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_controls_page.add_child(grid)
-	var pad := Inputs.last_device == "joypad"
-	for row in CONTROL_ROWS:
-		if pad and row[1] == "fullscreen_toggle":
-			continue
-		var b := UiKit.label(UiKit.prompt_badge(row[1]), 16, NeonPalette.YELLOW)
-		b.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		b.custom_minimum_size = Vector2(112, 0)
-		grid.add_child(b)
-		var n := UiKit.label(row[0], 16, NeonPalette.CREAM)
-		n.custom_minimum_size = Vector2(150, 0)
-		grid.add_child(n)
+	menu.show_tab(tab)
 
 
 # ---------------------------------------------------------------- upgrade picks
@@ -1226,6 +1085,7 @@ func _run_pick(kind: String, resume: bool) -> void:
 		player.apply_loadout()
 		_apply_loadout_to_shards()
 		var d: Dictionary = Defs.DEFS[id]
+		Audio.sfx("item_pickup" if d["kind"] == "item" else ("charm_equip" if d["kind"] == "charm" else "ability_ready"))
 		hud.show_banner("%s %s" % [d["name"], "EQUIPPED" if d["kind"] != "item" else "ADDED"], d["color"])
 	pick_open = false
 	if resume:
@@ -1271,6 +1131,10 @@ func _process(delta: float) -> void:
 	if not _over and not _shots and not pick_open and not menu.visible:
 		Game.tick_run_time(delta)
 		Game.style.tick(delta)
+		var rk: int = Game.style.rank()
+		if _last_rank >= 0 and rk > _last_rank:
+			Audio.sfx("rank_up")
+		_last_rank = rk
 		_since_dash += delta
 		_since_ability += delta
 	shards.style_mult = Game.style.score_mult()
@@ -2097,7 +1961,7 @@ func _smoke_hud() -> void:
 	await _key_tap(KEY_H)
 	print("SMOKE hud H shows ", not hud.hud_hidden, " (expect true)")
 	await _key_tap(KEY_TAB)
-	print("SMOKE tab opens build ", menu.visible and _loadout_box.visible, " (expect true)")
+	print("SMOKE tab opens build ", menu.visible and menu.page_visible("loadout"), " (expect true)")
 	await _key_tap(KEY_TAB)
 	print("SMOKE tab closes build ", not menu.visible, " (expect true)")
 	player.input_enabled = false
@@ -2233,6 +2097,8 @@ func _run_screenshots(_dir: String) -> void:
 		["hud_full_960", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["hud_full_4x3", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["controls_page", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["pause_audio", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["pause_input", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["loadout_tab", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["upgrade_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["replace_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
@@ -2296,11 +2162,11 @@ func _run_screenshots(_dir: String) -> void:
 			get_window().size = Vector2i(960, 540)
 			for i in 10:
 				await get_tree().process_frame
-		menu.visible = s[0] in ["pause_menu", "loadout_tab", "loadout_arsenal", "pad_pause", "aspect_4x3", "controls_page", "build_many"]
+		menu.visible = s[0] in ["pause_menu", "pause_audio", "pause_input", "loadout_tab", "loadout_arsenal", "pad_pause", "aspect_4x3", "controls_page", "build_many"]
 		if menu.visible:
-			_menu_hint.text = _menu_hint_text()
+			menu.set_hint(_menu_hint_text())
 		if menu.visible:
-			_show_tab("loadout" if s[0] in ["loadout_tab", "loadout_arsenal", "build_many"] else ("controls" if s[0] == "controls_page" else "graphics"))
+			_show_tab("loadout" if s[0] in ["loadout_tab", "loadout_arsenal", "build_many"] else ("controls" if s[0] == "controls_page" else ("audio" if s[0] == "pause_audio" else ("input" if s[0] == "pause_input" else "graphics"))))
 		if menu.visible:
 			(menu.find_child("Resume", true, false) as Control).grab_focus()
 		if kit_demo.visible:

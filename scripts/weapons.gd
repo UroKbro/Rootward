@@ -353,6 +353,7 @@ func _fire_hitscan(id: String) -> void:
 				any_hit = true
 			_add_tracer(muzzle, r["end"], color if rep == 0 else NeonPalette.CREAM, TRACER_LIFE)
 	fired.emit(any_hit, 3.0 if id == "ping" else 6.0)
+	Audio.sfx("shoot_ping" if id == "ping" else "shoot_scatter", randf_range(0.96, 1.05))
 	if id == "scatter" and ammo(id) < 1.0:
 		_auto_switch()
 
@@ -393,6 +394,7 @@ func _tick_pipe(held: bool, delta: float) -> void:
 		pts.append(prim["end"])
 	_draw_beam(pts)
 	beam_on = true
+	Audio.loop("beam_loop", true)
 	if not debug_hold:
 		if _world.arsenal != null: # coins and mines in the beam
 			_world.arsenal.try_shoot(origin, fwd, float(prim["t"]))
@@ -415,6 +417,8 @@ func _target_center(n: Object) -> Vector3:
 func _tick_compress(held: bool, delta: float) -> void:
 	var have := ammo("compress") >= 1.0
 	if held and have and not _locked:
+		if not _charging:
+			Audio.sfx("compress_charge")
 		_charging = true
 		charge_t = minf(charge_t + delta * _rate(), W.CHARGE_MAX_T)
 		_update_charge_sprite()
@@ -494,6 +498,7 @@ func _alt_ray(id: String, dmg: int, color: Color, kick: float) -> bool:
 		hit = _hit(r["target"], dmg, origin, id)
 	_add_tracer(_muzzle(cam), r["end"], color, TRACER_LIFE * 2.0)
 	fired.emit(hit, kick)
+	Audio.sfx("alt_fire")
 	return hit
 
 
@@ -529,6 +534,7 @@ func _alt_boomerang() -> void:
 	_booms.append({"node": spr, "pos": pos, "dir": -cam.global_transform.basis.z, "state": "out",
 		"dist": 0.0, "age": 0.0, "hit": []})
 	fired.emit(false, 3.0)
+	Audio.sfx("alt_fire", 0.8)
 
 
 func _alt_split() -> void:
@@ -544,6 +550,7 @@ func _alt_split() -> void:
 		var off := (k - (FM.SPLIT_COUNT - 1) * 0.5) * FM.SPLIT_SPREAD_DEG
 		_spawn_orb(_muzzle(cam), fwd.rotated(Vector3.UP, deg_to_rad(off)), FM.SPLIT_DAMAGE, 0.3, speed, 2.4)
 	fired.emit(false, 4.0)
+	Audio.sfx("alt_fire", 0.7)
 	if ammo("compress") < 1.0:
 		_auto_switch()
 
@@ -637,6 +644,7 @@ func swing() -> bool:
 	melee_cool = float(def["time"])
 	_swing = {"id": id, "t": 0.0, "dur": float(def["time"]), "applied": false}
 	melee_swung.emit(id)
+	Audio.sfx("melee_swing")
 	return true
 
 
@@ -707,6 +715,8 @@ func _melee_hit(def: Dictionary) -> void:
 		_shockwave(origin, shock, def["color"])
 		_world.flash(0.5)
 	_world.melee_active = false
+	if hit_any:
+		Audio.sfx("melee_hit")
 	fired.emit(hit_any, 4.0 if hit_any else 1.5)
 
 
@@ -741,6 +751,7 @@ func slam_impact(fall: float, pos: Vector3) -> float:
 		return 0.0
 	var radius: float = r["radius"]
 	_shockwave(pos, radius, NeonPalette.ORANGE)
+	Audio.sfx("land", 0.6)
 	_world.flash(0.8)
 	for e in _world.enemies.enemies.duplicate():
 		var m := e as Node3D
@@ -894,6 +905,7 @@ func _explode(pos: Vector3, dmg: int, radius := ORB_RADIUS) -> void:
 		if pos.distance_to(b.global_position + Vector3(0, BossScript.CORE_Y, 0)) <= radius + BossScript.RADIUS:
 			_hit(b, dmg, pos, "compress")
 	_world.flash(0.7)
+	Audio.sfx("compress_boom")
 	var cols := [col, NeonPalette.CREAM, NeonPalette.YELLOW]
 	for i in 18:
 		var a := TAU * i / 18.0
@@ -965,6 +977,7 @@ func _draw_beam(pts: Array[Vector3]) -> void:
 
 
 func _beam_off() -> void:
+	Audio.loop("beam_loop", false)
 	if beam_on or _beam_used > 0:
 		for spr in _beam:
 			spr.visible = false

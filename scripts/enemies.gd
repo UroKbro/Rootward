@@ -312,6 +312,8 @@ func apply_damage(enemy: Node, amount: int, source_pos: Vector3, pierce := false
 		m.knock = push * 2.0
 		return
 	m.hp -= amount
+	if m.hp > 0:
+		Audio.sfx("enemy_hit", randf_range(0.9, 1.15))
 	m.flash = 0.08
 	m.knock = push * (6.0 / m.scale_f)
 	m.body.hit()

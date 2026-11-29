@@ -391,6 +391,7 @@ func _wire_focus() -> void:
 
 
 func close() -> void:
+	Audio.sfx("ui_back")
 	closed.emit()
 
 

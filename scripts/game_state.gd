@@ -461,6 +461,8 @@ func add_recent(path: String) -> void:
 		recent_folders.pop_back()
 	if not is_inside_tree() and recent_cfg_path == RECENT_CFG_DEFAULT:
 		return # a detached instance (a test) never writes the real recent file
+	if shots_dir != "":
+		return # screenshot mode never writes the real recent-folders file
 	var cfg := ConfigFile.new()
 	cfg.set_value("recent", "folders", recent_folders)
 	cfg.save(recent_cfg_path)

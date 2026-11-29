@@ -161,6 +161,7 @@ func _on_row(i: int) -> void:
 		_info.add_theme_color_override("font_color", NeonPalette.HOT_PINK)
 		return
 	if Game.buy_forge(o):
+		Audio.sfx("forge_buy")
 		bought.emit(o)
 		_refresh()
 		_info.text = "%s FITTED" % FM.offer_name(o)

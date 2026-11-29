@@ -49,6 +49,7 @@ func fire(origin: Vector3, dir: Vector3, speed: float, damage: int, color: Color
 	b["hold"] = 0.0
 	b["refl"] = false
 	b["live"] = true
+	Audio.sfx("enemy_shoot")
 	return true
 
 

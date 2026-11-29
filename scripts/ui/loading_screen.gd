@@ -55,6 +55,7 @@ var _art: Control
 var _story: Label
 var _story_text := ""
 var _story_t := 0.0
+var _typed_len := 0
 ## The map print / beat typing may hold the screen at most this long beyond the real build time.
 const REVEAL_CAP_S := 1.5
 var _bar: Control
@@ -73,6 +74,7 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(Backdrop.new())
+	Audio.music("loading")
 	_build()
 	_tip_i = int(Time.get_ticks_msec() / 1000) % TIPS.size()
 	_tip.text = TIPS[_tip_i]
@@ -187,6 +189,9 @@ func _process(delta: float) -> void:
 	_tip.text = TIPS[(_tip_i + int(_t / 2.5)) % TIPS.size()]
 	_story_t += delta
 	var typed := Story.typed(_story_text, _story_t)
+	if typed.length() > _typed_len and _story_text != "":
+		Audio.sfx("story_type", randf_range(0.95, 1.1))
+	_typed_len = typed.length() if _story_text != "" else 0
 	_story.text = typed + ("_" if typed.length() < _story_text.length() or int(_t * 3.0) % 2 == 0 else "") if _story_text != "" else ""
 	if _model_box.visible:
 		# Slow auto-scroll so the whole digest passes by; the wheel still works.
@@ -290,7 +295,8 @@ func _write_story() -> void:
 	_model_text.text = Bible.digest_json(digest)
 	_model_box.visible = true
 	var shots: bool = Game.shots_dir != ""
-	LlmClient.ensure_config(Graphics.SAVE_PATH)
+	if not shots:
+		LlmClient.ensure_config(Graphics.SAVE_PATH)
 	var cfg := LlmClient.load_config(Graphics.SAVE_PATH)
 	var endpoint: String = SHOTS_ENDPOINT if shots else cfg["endpoint"]
 	var model: String = cfg["model"]

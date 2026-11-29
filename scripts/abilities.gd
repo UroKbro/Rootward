@@ -275,7 +275,10 @@ func _physics_process(delta: float) -> void:
 		return
 	_clock += delta
 	for i in 3:
+		var was_cd: float = _cd[i]
 		_cd[i] = AM.cooldown_tick(_cd[i], delta)
+		if was_cd > 0.0 and _cd[i] <= 0.0:
+			Audio.sfx("ability_ready")
 		_on[i] = maxf(_on[i] - delta, 0.0)
 	if _player.health > 0.0:
 		AM.rewind_push(_rewind, _clock, _player.global_position, _player.health)
@@ -568,6 +571,7 @@ func _update_strikes(delta: float) -> void:
 
 func _strike_land(st: Dictionary) -> void:
 	st["struck"] = true
+	Audio.sfx("rail_strike")
 	var at: Vector3 = st["pos"]
 	var pillar := MeshInstance3D.new()
 	var cyl := CylinderMesh.new()

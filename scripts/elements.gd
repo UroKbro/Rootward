@@ -63,6 +63,7 @@ func on_hit(target: Object, element: String, amount: int, source_pos: Vector3) -
 	if element == "" or target == null or not is_instance_valid(target) or not active:
 		return
 	var pos := _center(target)
+	Audio.sfx("element_" + element)
 	match element:
 		"cryo":
 			if target == _world.boss: # CRYO never chills or shatters the boss

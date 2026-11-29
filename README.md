@@ -20,8 +20,25 @@ Same folder, same layout: floors are seeded from each folder's path.
 
 ## Controls
 
-WASD move, mouse look, click shoot, Space jump, Shift dash (1.5 s cooldown), V switch
-first/third person, Esc pause menu (graphics presets Low/Medium/High, resume, main menu).
+| Action | Keyboard and mouse | Controller (Xbox naming; PlayStation and Switch Pro work too) |
+|---|---|---|
+| Move / look | WASD / mouse | left stick / right stick |
+| Jump / dash | Space / Shift | A / B or left stick click |
+| Shoot / melee | left click / F | RT / RB |
+| Alt-fire (or melee) | right click | R3 |
+| Abilities | Q, E, R | LB, Y, LT |
+| Switch weapon | wheel or 1-4 | D-pad left / right |
+| Camera 1st / 3rd | V | D-pad up |
+| BUILD (loadout) | Tab | D-pad down |
+| Interact | G | X |
+| Hide HUD | H | Select |
+| Pause menu | Esc | Start |
+| Fullscreen | F11 (or Cmd+Ctrl+F on a Mac) | (menu toggle) |
+
+Menus work with the d-pad or stick and A / B. The pause menu (Esc) has GRAPHICS (Low / Medium / High, window
+mode, FOV, camera), AUDIO (master, music, sfx), INPUT (sensitivity, rumble), BUILD and CONTROLS pages, and
+QUIT TO MENU. The same settings are on the main menu under SETTINGS. They are saved in `settings.cfg` in the
+game's user data folder.
 
 ## Structure
 
@@ -36,11 +53,37 @@ first/third person, Esc pause menu (graphics presets Low/Medium/High, resume, ma
   meshes are hidden behind its walls). `shaders/pixel_palette.gdshader` pixelates the whole
   view into the Neon Arcade palette (`scripts/palette.gd`).
 
-## Run it on a Mac
+## Run it
 
-1. Install Godot 4.5 or newer (standard version, not .NET) from godotengine.org.
-2. Open Godot, click Import, and pick this folder's `project.godot`.
-3. Press F5 (or the Play button).
+From source (needs Godot 4.5 or newer, the standard version, not .NET, from godotengine.org):
+
+1. Open Godot, click Import, and pick this folder's `project.godot`.
+2. Press F5 (or the Play button).
+
+Or from a terminal: `godot --path /path/to/rootward`.
+
+As an app: see `docs/DEPLOY.md` to export a macOS `.app` (universal, ad-hoc signed), a Windows build and a
+Linux build, and to ship them on itch.io.
+
+## Sound
+
+The game ships with quiet placeholder sound effects and silent music. To use real audio, drop files into
+`audio/sfx/` and `audio/music/` using the names listed in `audio/README.md`. They are picked up automatically once imported: after dropping audio files into `audio/sfx/` or `audio/music/`,
+open the project in the Godot editor once so it imports them, then re-export the build.
+
+## Local story model (optional)
+
+The loading screen can ask a model on your own machine to write the run's story. It is optional: with no
+model running, the game uses a built-in offline story and nothing else changes.
+
+1. Install Ollama from ollama.com and start it (it listens on `127.0.0.1:11434`).
+2. Pull a small model: `ollama pull llama3.2:3b`.
+3. Start a run. The loading screen finds the model by itself.
+
+To change the model, edit the `[llm]` section of `settings.cfg` in the user data folder (`model`,
+`endpoint`). The endpoint must be on this computer (`127.0.0.1`, `localhost` or `::1`); the game refuses any
+other address, so nothing is ever sent off the machine. Only folder and file names, sizes and dates are
+shared with the model; file contents are never read.
 
 ## Tests
 

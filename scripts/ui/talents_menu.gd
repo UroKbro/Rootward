@@ -147,6 +147,7 @@ func _buy(id: String) -> void:
 	var nm: String = Talents.get_talent(id)["name"]
 	if r["ok"]:
 		Profile.save()
+		Audio.sfx("level_up")
 		_msg.text = "%s  RANK %d" % [nm, Profile.core.talent_rank(id)]
 		_msg.add_theme_color_override("font_color", NeonPalette.MINT)
 		for c in _cards:
@@ -177,6 +178,7 @@ func _wire_focus() -> void:
 
 
 func close() -> void:
+	Audio.sfx("ui_back")
 	closed.emit()
 
 

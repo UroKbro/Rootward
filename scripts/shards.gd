@@ -3,7 +3,7 @@ extends Node3D
 const NeonPalette := preload("res://scripts/palette.gd")
 ## The first dopamine loop: data shards scattered through the floor.
 ## Grab one, then grab the next before the combo timer drains to multiply the points.
-## Each pickup: pixel burst, screen flash, a blip that climbs in pitch with the combo.
+## Each pickup: pixel burst, screen flash, a shard sound that climbs in pitch with the combo.
 
 signal collected(pos: Vector3, combo: int, points: int, color: Color)
 signal combo_dropped(final_combo: int)
@@ -36,7 +36,6 @@ var _cell := 3.0
 var _rng := RandomNumberGenerator.new()
 var _luck := RandomNumberGenerator.new() ## MIRROR rolls (kept apart so shard placement stays stable)
 var _shards: Array[Dictionary] = []
-var _blip: AudioStreamPlayer
 var _t := 0.0
 
 
@@ -59,10 +58,6 @@ func setup(player: Node3D, open_cells: Array[Vector2i], cell_size: float, start_
 		else:
 			_place_at(entry, start_cells[i])
 		_shards.append(entry)
-	_blip = AudioStreamPlayer.new()
-	_blip.stream = _make_blip()
-	_blip.volume_db = -10.0
-	add_child(_blip)
 
 
 func combo_ratio() -> float:
@@ -130,8 +125,10 @@ func register(pos: Vector3, color: Color, base: int, label: String) -> int:
 	var points := int(round(base * combo * style_mult))
 	score += points
 	_burst(pos, color)
-	_blip.pitch_scale = minf(1.0 + 0.08 * (combo - 1), 2.5)
-	_blip.play()
+	if label == "SHARD":
+		Audio.sfx("shard", minf(1.0 + 0.08 * (combo - 1), 2.5))
+	if combo >= 5 and combo % 5 == 0:
+		Audio.sfx("combo_up")
 	scored.emit(label, combo, points, color, pos)
 	return points
 
@@ -181,22 +178,3 @@ func _burst(pos: Vector3, color: Color) -> void:
 		tw.tween_property(p, "global_position", pos + dir * _rng.randf_range(0.8, 1.6), 0.45).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		tw.tween_property(p, "scale", Vector3.ZERO, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
 		tw.chain().tween_callback(p.queue_free)
-
-
-## A tiny square-wave "bling" generated in code, so no audio files are needed.
-static func _make_blip() -> AudioStreamWAV:
-	var rate := 22050
-	var length := int(rate * 0.09)
-	var data := PackedByteArray()
-	data.resize(length * 2)
-	for i in length:
-		var t := float(i) / rate
-		var freq := 880.0 if t < 0.04 else 1320.0
-		var square := 1.0 if fmod(t * freq, 1.0) < 0.5 else -1.0
-		var env := 1.0 - float(i) / length
-		data.encode_s16(i * 2, int(square * env * 9000.0))
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = rate
-	wav.data = data
-	return wav

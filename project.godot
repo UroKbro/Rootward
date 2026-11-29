@@ -5,12 +5,14 @@ config_version=5
 
 config/name="Rootward"
 config/description="Folder-born raycaster roguelike: pick a folder, fight your way up to the root."
+config/icon="res://icon.png"
 run/main_scene="res://scenes/boot.tscn"
 config/features=PackedStringArray("4.5", "Forward Plus")
 
 [autoload]
 
 Graphics="*res://scripts/graphics_settings.gd"
+Audio="*res://scripts/audio.gd"
 Profile="*res://scripts/meta/profile.gd"
 InputSetup="*res://scripts/input_setup.gd"
 Game="*res://scripts/game_state.gd"
@@ -32,3 +34,4 @@ common/physics_ticks_per_second=120
 renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="forward_plus"
 anti_aliasing/quality/msaa_3d=1
+textures/vram_compression/import_etc2_astc=true

@@ -161,9 +161,9 @@ static func _commas(n: int) -> String:
 	return ("-" if n < 0 else "") + out
 
 
-## Task 8 replaces this with the count-up tick sound. No-op until then.
+## One count-up tick (rate limited in Audio).
 func _tick() -> void:
-	UiKit.ui_sfx("score_tick")
+	Audio.sfx("results_tick")
 
 
 func is_counting() -> bool:

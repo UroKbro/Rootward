@@ -260,6 +260,7 @@ func add_mine(pos: Vector3, mob: Object = null) -> bool:
 		ring(old["pos"], NeonPalette.ORANGE, 1.0, 8)
 		(old["node"] as Node).queue_free()
 	var spr := _dot(NeonPalette.ORANGE, 0.1, pos)
+	Audio.sfx("mine_arm")
 	_mines.append({"node": spr, "pos": pos, "mob": mob, "off": Vector3.ZERO, "life": MINE_LIFE})
 	if mob != null:
 		_mines[_mines.size() - 1]["off"] = pos - (mob as Node3D).global_position
@@ -287,6 +288,7 @@ func _mine_blast(m: Dictionary) -> void:
 	var p: Vector3 = m["pos"]
 	(m["node"] as Node).queue_free()
 	_mines.erase(m)
+	Audio.sfx("mine_boom")
 	ring(p, NeonPalette.ORANGE, MINE_RADIUS)
 	ring(p, NeonPalette.YELLOW, MINE_RADIUS * 0.6, 10)
 	_world.flash(0.9)

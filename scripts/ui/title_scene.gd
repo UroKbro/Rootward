@@ -204,6 +204,7 @@ func set_phase(p: String) -> void:
 	phase = p
 	_dim.color = Color(NeonPalette.NIGHT, 0.25 if p == "title" else 0.55)
 	if p == "title":
+		Audio.sfx("title_boot")
 		logo_alpha = 1.0
 		t = 0.0
 		_gate = true

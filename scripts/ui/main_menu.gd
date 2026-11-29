@@ -8,6 +8,7 @@ const TitleScene := preload("res://scripts/ui/title_scene.gd")
 const Inputs := preload("res://scripts/input_setup.gd")
 const Locker := preload("res://scripts/ui/locker.gd")
 const TalentsMenu := preload("res://scripts/ui/talents_menu.gd")
+const PauseMenu := preload("res://scripts/ui/pause_menu.gd")
 
 var _choose: Button
 var _path_edit: LineEdit
@@ -15,6 +16,8 @@ var _error: Label
 var _dialog: FileDialog
 var _locker_btn: Button
 var _talents_btn: Button
+var _settings_btn: Button
+var _settings: Control ## the shared settings panel (scripts/ui/pause_menu.gd), null until first opened
 var _bits_chip: HBoxContainer
 var _title_scene: Control ## fly-through backdrop + start screen (scripts/ui/title_scene.gd)
 var _col: VBoxContainer ## the menu column; hidden while the start screen shows
@@ -26,6 +29,7 @@ func _ready() -> void:
 	UiKit.apply_theme()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	Audio.music("menu")
 	_title_scene = TitleScene.new()
 	add_child(_title_scene)
 	_build()
@@ -140,13 +144,45 @@ func _build() -> void:
 			b.pressed.connect(_start.bind(p))
 			box.add_child(b)
 
+	var bottom := HBoxContainer.new()
+	bottom.add_theme_constant_override("separation", 8)
+	box.add_child(bottom)
+	_settings_btn = UiKit.button("SETTINGS", NeonPalette.VIOLET)
+	_settings_btn.name = "Settings"
+	_settings_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_btn.pressed.connect(open_settings)
+	bottom.add_child(_settings_btn)
 	var quit := UiKit.button("QUIT", NeonPalette.ORANGE)
+	quit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	quit.pressed.connect(func(): get_tree().quit())
-	box.add_child(quit)
+	bottom.add_child(quit)
 
 	var privacy := UiKit.label("Read-only. Nothing leaves this computer.", 16, NeonPalette.MINT)
 	privacy.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(privacy)
+
+
+## SETTINGS: the same pages as the pause menu, minus the in-run BUILD tab. B / Esc / BACK closes it.
+func open_settings() -> void:
+	if _settings != null:
+		return
+	_settings = PauseMenu.new()
+	_settings.setup(false)
+	add_child(_settings)
+	_settings.resume_pressed.connect(close_settings)
+	_col.visible = false
+	_settings.open(UiKit.prompt_badge("ui_cancel") + " BACK")
+	Audio.sfx("menu_open")
+
+
+func close_settings() -> void:
+	if _settings == null:
+		return
+	_settings.queue_free()
+	_settings = null
+	_col.visible = true
+	_settings_btn.grab_focus()
+	Audio.sfx("ui_back")
 
 
 ## LOCKER / TALENTS: a full-screen page over the menu; closing it returns focus to the button that opened it.
@@ -186,6 +222,15 @@ func _shots_meta() -> void:
 	await Game.save_shot("talents.png")
 	tm.close()
 	Profile.core.talents = saved
+	await get_tree().process_frame
+	open_settings()
+	for i in 6:
+		await get_tree().process_frame
+	await Game.save_shot("menu_settings.png")
+	_settings.show_tab("audio")
+	await get_tree().process_frame
+	await Game.save_shot("menu_settings_audio.png")
+	close_settings()
 	await get_tree().process_frame
 
 
@@ -254,6 +299,10 @@ func _process(_delta: float) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not event.is_action_pressed("ui_cancel") or _title_scene.phase == "title":
+		return
+	if _settings != null:
+		close_settings()
+		get_viewport().set_input_as_handled()
 		return
 	# B / Esc: first back to the main button, then back to the start screen.
 	if _choose.has_focus() and not _wait_release:

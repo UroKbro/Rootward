@@ -24,6 +24,7 @@ func setup(result: Dictionary) -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	var victory: bool = result.get("victory", false)
+	Audio.music("victory" if victory else "")
 	var dim := ColorRect.new()
 	dim.color = Color(NeonPalette.NIGHT, 0.72)
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)

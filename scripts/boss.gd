@@ -129,6 +129,8 @@ func apply_damage(amount: int) -> bool:
 	if state != "fight" or amount <= 0:
 		return false
 	hp = maxi(0, hp - amount)
+	if hp > 0:
+		Audio.sfx("enemy_hit", 0.7)
 	_flash = 0.07
 	var np := P.phase_for(hp_ratio())
 	if np > phase and hp > 0:
