@@ -4,7 +4,8 @@ extends Control
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const UiKit := preload("res://scripts/ui/ui_kit.gd")
-const Backdrop := preload("res://scripts/ui/backdrop.gd")
+const TitleScene := preload("res://scripts/ui/title_scene.gd")
+const Inputs := preload("res://scripts/input_setup.gd")
 const Locker := preload("res://scripts/ui/locker.gd")
 const TalentsMenu := preload("res://scripts/ui/talents_menu.gd")
 
@@ -15,19 +16,36 @@ var _dialog: FileDialog
 var _locker_btn: Button
 var _talents_btn: Button
 var _bits_chip: HBoxContainer
+var _title_scene: Control ## fly-through backdrop + start screen (scripts/ui/title_scene.gd)
+var _col: VBoxContainer ## the menu column; hidden while the start screen shows
+var _logo: Control
+var _wait_release := false
 
 
 func _ready() -> void:
 	UiKit.apply_theme()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var bg: Control = Backdrop.new()
-	add_child(bg)
+	_title_scene = TitleScene.new()
+	add_child(_title_scene)
 	_build()
-	_choose.grab_focus()
+	_title_scene.pressed.connect(_leave_title)
+	var show_title: bool = not Game.title_seen and (Game.autostart_path == "" or Game.shots_dir != "")
+	if show_title:
+		_enter_title.call_deferred()
+	else:
+		_title_scene.set_phase("menu")
+		_choose.grab_focus()
 
 	if Game.shots_dir != "":
-		for i in 20:
+		if show_title:
+			# The start screen at two moments: letters still decoding, then the full logo and the prompt.
+			await get_tree().create_timer(0.7).timeout
+			await Game.save_shot("title_boot.png")
+			await get_tree().create_timer(2.3).timeout
+			await Game.save_shot("title_ready.png")
+			_title_scene.press()
+		for i in 30:
 			await get_tree().process_frame
 		await Game.save_shot("menu.png")
 		await _shots_meta()
@@ -45,6 +63,7 @@ func _build() -> void:
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(center)
 	var col := VBoxContainer.new()
+	_col = col
 	col.add_theme_constant_override("separation", 8)
 	col.alignment = BoxContainer.ALIGNMENT_CENTER
 	center.add_child(col)
@@ -53,6 +72,7 @@ func _build() -> void:
 	title.add_theme_font_size_override("font_size", 112)
 	title.add_theme_constant_override("outline_size", 24)
 	col.add_child(title)
+	_logo = title
 	var sub := UiKit.label("fight your way to the root", 24, NeonPalette.CREAM)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(sub)
@@ -205,6 +225,40 @@ func _start(raw: String) -> void:
 	Game.request_run(p)
 
 
+## The start screen: the menu column is hidden (so no button can take the press) and the logo boots in
+## where the menu's own logo sits, so the hand-over is seamless.
+func _enter_title() -> void:
+	_col.visible = false
+	_title_scene.set_phase("title")
+	var r := _logo.get_global_rect()
+	_title_scene.logo_center = r.get_center()
+
+
+func _leave_title() -> void:
+	Game.title_seen = true
+	_title_scene.set_phase("menu")
+	_col.visible = true
+	_col.modulate.a = 0.0
+	create_tween().tween_property(_col, "modulate:a", 1.0, 0.3)
+	_wait_release = true # focus only once the pressed button is up, so a held A cannot press CHOOSE FOLDER
+
+
+func _process(_delta: float) -> void:
+	if _wait_release:
+		var held := Input.is_action_pressed("ui_accept") or Input.is_action_pressed("ui_cancel") \
+			or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+		if not Inputs.gate_step(true, held):
+			_wait_release = false
+			_choose.grab_focus()
+
+
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel"):
+	if not event.is_action_pressed("ui_cancel") or _title_scene.phase == "title":
+		return
+	# B / Esc: first back to the main button, then back to the start screen.
+	if _choose.has_focus() and not _wait_release:
+		Game.title_seen = false
+		_enter_title()
+		get_viewport().set_input_as_handled()
+	else:
 		_choose.grab_focus()

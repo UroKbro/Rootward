@@ -52,6 +52,8 @@ func _draw() -> void:
 	var x := tr.end.x + 10.0
 	var fname := Game.floor_name(i)
 	var max_w := W - x - right_w
+	# Story floor name on line 1. The real folder name stays visible: small, right-aligned under the progress bar.
+	var folder := Game.folder_name(i)
 	var fs := 24 if HD.width(fname, 24) <= max_w else 16
 	x += HD.text(self, Vector2(x, (24.0 - HD.cap(fs)) * 0.5), HD.fit(fname, fs, max_w), fs, NeonPalette.YELLOW)
 	x += HD.text(self, Vector2(x, 7), " · ", 16, dim)
@@ -79,6 +81,9 @@ func _draw() -> void:
 			var mx := r.position.x + roundf(r.size.x * f) - 1.0
 			draw_rect(Rect2(mx - 1, r.position.y - 3, 4, r.size.y + 6), NeonPalette.NIGHT)
 			draw_rect(Rect2(mx, r.position.y - 2, 2, r.size.y + 4), NeonPalette.CREAM)
+	if folder != "":
+		var ftxt := HD.fit("DIR " + folder, 8, W * 0.5)
+		HD.text_r(self, Vector2(W, 60), ftxt, 8, dim)
 	# Objective line.
 	var ob: Array = hud.objective_line() # [text, exit open, distance text]
 	var exit_open: bool = ob[1]

@@ -40,6 +40,8 @@ const MAX_MINIONS := 9
 var spec: Dictionary
 var boss_name := "WARDEN"
 var title := ""
+var intro := "" ## one-line flavor from the bible, shown on the intro card
+var taunt := "" ## the boss's confrontation line (bible), shown on the intro card
 var color := NeonPalette.YELLOW
 var pattern := "radial"
 var max_hp := 20
@@ -80,6 +82,8 @@ func setup(boss_spec: Dictionary, info: Dictionary, player: Node3D, projectiles:
 	spec = boss_spec
 	boss_name = info.get("name", "WARDEN")
 	title = info.get("title", "")
+	intro = info.get("intro", "")
+	taunt = info.get("taunt", "")
 	color = boss_spec.get("color", NeonPalette.YELLOW)
 	pattern = boss_spec.get("pattern", "radial")
 	max_hp = P.effective_hp(int(boss_spec.get("hp", 400)))

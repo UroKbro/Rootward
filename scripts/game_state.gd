@@ -6,11 +6,15 @@ extends Node
 
 const Scanner := preload("res://scripts/world/scanner.gd")
 const Digest := preload("res://scripts/world/digest.gd")
+const Bible := preload("res://scripts/world/bible.gd")
 const Floorgen := preload("res://scripts/world/floorgen.gd")
 const Loadout := preload("res://scripts/upgrades/loadout.gd")
 const StyleRank := preload("res://scripts/world/style_rank.gd")
 const Talents := preload("res://scripts/meta/talents.gd")
 const ForgeMath := preload("res://scripts/world/forge_math.gd")
+const StageScore := preload("res://scripts/world/stage_score.gd")
+const Story := preload("res://scripts/world/story.gd")
+const Records := preload("res://scripts/world/records.gd")
 
 const MENU_SCENE := "res://scenes/boot.tscn"
 const LOADING_SCENE := "res://scenes/loading.tscn"
@@ -18,7 +22,10 @@ const GAME_SCENE := "res://scenes/game.tscn"
 const MAX_RECENT := 5
 const UNLOCK_RATIO := 0.7
 
-var recent_cfg_path := "user://recent.cfg"
+const RECENT_CFG_DEFAULT := "user://recent.cfg"
+var recent_cfg_path := RECENT_CFG_DEFAULT
+## Best run per folder. Tests point this at a temp file; shots mode never saves records.
+var records_path := "user://records.cfg"
 
 var root_path := ""
 var tree: Dictionary = {}
@@ -27,7 +34,8 @@ var run_path: Array = []
 var floor_index := 0
 ## floor index -> generated floor dict (Floorgen.generate).
 var floors: Dictionary = {}
-## Flavor text. Task 7 fills it from the local model; default_bible() is the offline stub.
+## Flavor text (see world/bible.gd). begin_run() sets the folder-name stub; the loading screen replaces
+## it with the validated model or template story via apply_story().
 var bible: Dictionary = {}
 var score := 0
 var best_combo := 0
@@ -55,6 +63,14 @@ var forge := {}
 ## The selected cosmetics for this run ({"skin", "tint", "crosshair"} ids), read from Profile at run start.
 var cosmetics := {"skin": "default", "tint": "stock", "crosshair": "cross"}
 var bits_awarded := false
+## Stage scoring (scripts/world/stage_score.gd): one result per cleared floor, in order. Reset per run.
+var stage_results: Array = []
+var secrets := 0 ## secrets found this run (no secrets system yet: add_secret() is the hook)
+## Per-floor counters, reset by begin_floor_stats() when a floor starts.
+var floor_time := 0.0
+var floor_gold := 0
+var floor_secrets := 0
+var floor_style_start := 0
 var run_seed := 0
 ## "idle" | "running" | "victory" | "defeat"
 var state := "idle"
@@ -68,6 +84,8 @@ var autostart_path := ""
 var shots_dir := ""
 ## --floor=N: start the next new run at floor index N (automation, e.g. to reach a boss floor).
 var start_floor := 0
+## The start screen shows once per launch; going back to the menu after a run skips it.
+var title_seen := false
 
 
 func _ready() -> void:
@@ -88,7 +106,6 @@ func _ready() -> void:
 func start_run(path: String) -> void:
 	var p := path.simplify_path()
 	begin_run(p, Scanner.scan(p))
-	generate_bible()
 
 
 func begin_run(path: String, scanned_tree: Dictionary) -> void:
@@ -109,6 +126,9 @@ func begin_run(path: String, scanned_tree: Dictionary) -> void:
 	gold_carry = 0.0
 	forge = {}
 	bits_awarded = false
+	stage_results = []
+	secrets = 0
+	begin_floor_stats()
 	var prof := _profile()
 	if prof != null:
 		loadout.apply_talents(prof.effects())
@@ -147,7 +167,58 @@ func add_gold(base: int) -> int:
 	var n := int(floor(total + 0.0001))
 	gold_carry = maxf(total - float(n), 0.0)
 	gold += n
+	floor_gold += n
 	return n
+
+
+## Secrets hook: no secrets system exists yet. Whatever adds one calls this; SECRETS shows up on the
+## results card only once it is non-zero.
+func add_secret(n := 1) -> void:
+	secrets += n
+	floor_secrets += n
+
+
+## A floor starts: its timer, gold, secrets and style baseline begin at zero.
+func begin_floor_stats() -> void:
+	floor_time = 0.0
+	floor_gold = 0
+	floor_secrets = 0
+	floor_style_start = style.total
+
+
+## Style points earned on this floor (the style meter's PTS since the floor started).
+func floor_style() -> int:
+	return maxi(style.total - floor_style_start, 0)
+
+
+## Scores the floor that was just cleared and stores it. `counts`: {kills, shards, damage, melee_kills, quota}.
+## Returns StageScore.compute()'s dict plus "floor" (index) and "name".
+func record_stage(counts: Dictionary) -> Dictionary:
+	var stats := counts.duplicate()
+	stats["style"] = floor_style()
+	stats["time"] = floor_time
+	stats["secrets"] = floor_secrets
+	var res := StageScore.compute(stats)
+	res["floor"] = floor_index
+	res["name"] = floor_name(floor_index)
+	res["gold"] = floor_gold
+	stage_results.append(res)
+	return res
+
+
+func run_total() -> int:
+	return StageScore.run_total(stage_results)
+
+
+func _records_on() -> bool:
+	return is_inside_tree() and shots_dir == ""
+
+
+## Saves the finished run as this folder's record when it is the best so far. Returns Records.submit()'s dict.
+func submit_record() -> Dictionary:
+	var run := {"total": run_total(), "grade": StageScore.run_grade(stage_results), "floors": stage_results.size(),
+		"time": run_time, "victory": state == "victory"}
+	return Records.new(records_path).submit(root_path, run)
 
 
 ## The forge upgrades bought for weapon `id` ({alt, element, cap}).
@@ -235,7 +306,16 @@ func end_run(victory: bool) -> void:
 		"floor_name": floor_name(floor_index),
 		"bits": 0,
 		"unlocked": [],
+		"stages": stage_results.duplicate(),
+		"run_total": run_total(),
+		"run_grade": StageScore.run_grade(stage_results),
+		"run_time": run_time,
+		"secrets": secrets,
+		"ending": Story.ending(bible) if victory else "",
+		"record": {"new_best": false, "previous": 0, "best": 0},
 	}
+	if _records_on():
+		last_result["record"] = submit_record()
 	_award_run_bits(victory)
 
 
@@ -259,6 +339,7 @@ func _award_run_bits(victory: bool) -> void:
 func tick_run_time(delta: float) -> void:
 	if state == "running":
 		run_time += delta
+		floor_time += delta
 
 
 ## "mm:ss.cc" (capped at 99:59.99), fixed width for the HUD timer.
@@ -293,9 +374,17 @@ func default_bible_for(path_nodes: Array) -> Dictionary:
 	return {"world_name": world, "floors": floor_entries}
 
 
-## Hook for Task 7 (local model writes the story). Offline default for now.
-func generate_bible() -> void:
-	bible = default_bible()
+## Digest of the run for the story prompt (hidden names already masked).
+func digest() -> Dictionary:
+	return Digest.summarize(tree, run_path)
+
+
+## Installs the story: `raw` is the model's parsed JSON, or null for the offline template. Either way it is
+## validated/filled by Bible.validate, so the bible is always complete. source = "model" | "offline".
+func apply_story(raw: Variant, model := "") -> void:
+	bible = Bible.validate(raw, digest(), run_seed)
+	bible["source"] = "model" if raw != null else "offline"
+	bible["model"] = model if raw != null else ""
 
 
 func floor_name(i: int) -> String:
@@ -307,12 +396,23 @@ func floor_name(i: int) -> String:
 	return ""
 
 
-## Boss name + title for floor i: from the bible's floors[i].boss entry if present, else
-## "<DIRNAME> WARDEN" / "KEEPER OF N FILES" (N = files in the folder's subtree).
+## Real folder name for floor i (masked when hidden), shown beside the story name in the HUD.
+func folder_name(i: int) -> String:
+	if i >= 0 and i < run_path.size():
+		return display_name(run_path[i])
+	return ""
+
+
+## Boss name, title and intro line for floor i: from the bible's bosses entry for that floor (or the older
+## floors[i].boss form), else "<DIRNAME> WARDEN" / "KEEPER OF N FILES" (N = files in the subtree).
 func boss_info(i: int) -> Dictionary:
 	var entry: Dictionary = {}
+	for b in bible.get("bosses", []):
+		if b is Dictionary and int(b.get("floor", -1)) == i:
+			entry = b
+			break
 	var fl: Array = bible.get("floors", [])
-	if i >= 0 and i < fl.size() and fl[i].get("boss") is Dictionary:
+	if entry.is_empty() and i >= 0 and i < fl.size() and fl[i].get("boss") is Dictionary:
 		entry = fl[i]["boss"]
 	var dname := "ROOT"
 	var files := 0
@@ -322,7 +422,18 @@ func boss_info(i: int) -> Dictionary:
 	return {
 		"name": String(entry.get("name", "%s WARDEN" % dname)).to_upper(),
 		"title": String(entry.get("title", "KEEPER OF %d FILES" % files)).to_upper(),
+		"intro": String(entry.get("intro", "")),
+		"taunt": Story.taunt(bible, i, i == run_length() - 1),
 	}
+
+
+## The story beat for floor i (bible text, or an offline line when the bible has none).
+func floor_beat(i: int) -> String:
+	return Story.beat(bible, i, run_length())
+
+
+func story_intro() -> String:
+	return Story.intro(bible)
 
 
 func floor_label() -> String:
@@ -348,6 +459,8 @@ func add_recent(path: String) -> void:
 	recent_folders.push_front(path)
 	while recent_folders.size() > MAX_RECENT:
 		recent_folders.pop_back()
+	if not is_inside_tree() and recent_cfg_path == RECENT_CFG_DEFAULT:
+		return # a detached instance (a test) never writes the real recent file
 	var cfg := ConfigFile.new()
 	cfg.set_value("recent", "folders", recent_folders)
 	cfg.save(recent_cfg_path)

@@ -5,6 +5,7 @@ const UiKit := preload("res://scripts/ui/ui_kit.gd")
 const Crosshairs := preload("res://scripts/meta/crosshairs.gd")
 const HD := preload("res://scripts/ui/hud/hud_draw.gd")
 const HudInfo := preload("res://scripts/world/hud_info.gd")
+const Story := preload("res://scripts/world/story.gd")
 const StagePanel := preload("res://scripts/ui/hud/stage_panel.gd")
 const ItemsBar := preload("res://scripts/ui/hud/items_bar.gd")
 const ScorePanel := preload("res://scripts/ui/hud/score_panel.gd")
@@ -52,6 +53,7 @@ var _boss_ghost := 1.0
 var _draw_sig: Array = []
 var _boss_label: Label
 var _boss_card: Control
+var _beat_card: Control
 
 
 func setup(p: Node, s: Node, e: Node) -> void:
@@ -230,6 +232,38 @@ func show_banner(text: String, color: Color) -> void:
 	tw.tween_property(_banner, "modulate:a", 0.0, 0.6).set_delay(0.9)
 
 
+## Floor-start story banner: 1-2 short lines for about 3 s under the floor name. Never takes input.
+func show_story_beat(text: String, secs := 3.0) -> void:
+	if is_instance_valid(_beat_card):
+		_beat_card.queue_free()
+	var lines := Story.split_lines(text)
+	if lines.is_empty():
+		return
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", UiKit.panel_style(NeonPalette.VIOLET))
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 2)
+	card.add_child(box)
+	for ln in lines:
+		var l := UiKit.label(String(ln), 24, NeonPalette.CREAM)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(l)
+	var row := CenterContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.position = Vector2(0, roundf(size.y * 0.36 + 76.0))
+	row.size = Vector2(size.x, 120)
+	row.add_child(card)
+	add_child(row)
+	_beat_card = row
+	row.modulate.a = 0.0
+	var tw := row.create_tween()
+	tw.tween_property(row, "modulate:a", 1.0, 0.25)
+	tw.tween_property(row, "modulate:a", 0.0, 0.45).set_delay(maxf(0.0, secs - 0.7))
+	tw.tween_callback(row.queue_free)
+
+
 ## Boss bar under the items bar (null hides it). Reads boss.hp_ratio(), intro_ratio(), boss_name, color.
 func set_boss(boss: Node, ghost := 0.0) -> void:
 	_boss = boss
@@ -241,7 +275,7 @@ func set_boss(boss: Node, ghost := 0.0) -> void:
 
 
 ## Intro card: a full-width pixel banner (UiKit panel) with the boss name and title, for `secs`.
-func show_boss_intro(boss_name: String, boss_title: String, color: Color, secs := 2.0) -> void:
+func show_boss_intro(boss_name: String, boss_title: String, color: Color, secs := 2.0, intro := "", taunt := "") -> void:
 	if is_instance_valid(_boss_card):
 		_boss_card.queue_free()
 	var card := PanelContainer.new()
@@ -263,6 +297,16 @@ func show_boss_intro(boss_name: String, boss_title: String, color: Color, secs :
 	var t := UiKit.label(boss_title, 24, NeonPalette.CREAM)
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(t)
+	if intro != "":
+		var il := UiKit.label(intro, 16, NeonPalette.MINT)
+		il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		il.autowrap_mode = TextServer.AUTOWRAP_WORD
+		box.add_child(il)
+	if taunt != "":
+		var tl := UiKit.label("\"%s\"" % taunt, 24, NeonPalette.YELLOW)
+		tl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		tl.autowrap_mode = TextServer.AUTOWRAP_WORD
+		box.add_child(tl)
 	add_child(card)
 	_boss_card = card
 	card.modulate.a = 0.0

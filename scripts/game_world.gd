@@ -29,6 +29,9 @@ const PickupsScript := preload("res://scripts/pickups.gd")
 const AbilitiesScript := preload("res://scripts/abilities.gd")
 const UpgradePick := preload("res://scripts/ui/upgrade_pick.gd")
 const ForgeScreen := preload("res://scripts/ui/forge.gd")
+const StageResults := preload("res://scripts/ui/stage_results.gd")
+const StageScore := preload("res://scripts/world/stage_score.gd")
+const Story := preload("res://scripts/world/story.gd")
 const ForgeMath := preload("res://scripts/world/forge_math.gd")
 const ElementsScript := preload("res://scripts/elements.gd")
 const Skins := preload("res://scripts/meta/skins.gd")
@@ -75,12 +78,17 @@ var abilities: Node3D
 var arsenal: Node3D ## coins, mines, arcs, black holes (scripts/arsenal.gd)
 var elements: Node3D ## CRYO / VOLT / VOID status effects of forged guns (scripts/elements.gd)
 var forge_screen: Control
+var results_screen: Control
 var gold_rng := RandomNumberGenerator.new() ## kill drops: seeded from the run seed + floor
 var pick_screen: Control
 var pick_open := false
 var _pick_pending := false ## boss died and an ability pick is still to come: the portal stays shut
 ## True while a melee swing applies damage: kills in that window score +50% and VAMPIRE heals.
 var melee_active := false
+## Stage scoring counters for this floor (Game.record_stage reads them when the portal is entered).
+var floor_damage := 0
+var floor_melee_kills := 0
+var _floor_shards := 0
 var _dmg_carry := 0.0
 var crit_rng := RandomNumberGenerator.new() ## the run RNG for crits: seeded from the run seed + floor (tests may reseed it)
 var crit_enabled := true
@@ -154,6 +162,8 @@ func _ready() -> void:
 	_build_decor()
 	_build_portal()
 	_build_player()
+	Game.begin_floor_stats()
+	player.damaged.connect(func(a: int): floor_damage += a)
 	_build_shards()
 	_build_enemies()
 	_build_weapons()
@@ -167,6 +177,7 @@ func _ready() -> void:
 	_on_graphics_changed()
 	_update_objective()
 	hud.show_banner(Game.floor_name(Game.floor_index), NeonPalette.YELLOW)
+	hud.show_story_beat(Game.floor_beat(Game.floor_index))
 	if not _shots:
 		_unlocked_banner(Game.record_event("floor", Game.floor_index + 1))
 
@@ -465,6 +476,7 @@ func _on_enemy_killed(pos: Vector3, col: Color, points: int, family: String) -> 
 	var lo = Game.loadout
 	var label := family.to_upper() + " DOWN"
 	if melee_active:
+		floor_melee_kills += 1
 		points = AM.melee_points(points)
 		label = "MELEE " + label
 		player.heal(lo.melee_kill_heal())
@@ -726,7 +738,7 @@ func _start_boss() -> void:
 	boss.phase_changed.connect(_on_boss_phase)
 	boss.defeated.connect(_on_boss_defeated)
 	hud.set_boss(boss)
-	hud.show_boss_intro(boss.boss_name, boss.title, boss.color, BossScript.INTRO_TIME)
+	hud.show_boss_intro(boss.boss_name, boss.title, boss.color, BossScript.INTRO_TIME, boss.intro, boss.taunt)
 	_flash = 0.6
 	_update_objective()
 
@@ -980,7 +992,33 @@ func _save_run_score() -> void:
 	shards.collected_count = 0
 
 
+## The stage results card: scores the floor just cleared and shows it (before the upgrade pick).
+func _run_results() -> void:
+	var res := Game.record_stage(_stage_counts())
+	await _show_results(res)
+
+
+func _stage_counts() -> Dictionary:
+	return {"kills": enemies.kills, "shards": _floor_shards, "damage": floor_damage,
+		"melee_kills": floor_melee_kills, "quota": kills_needed}
+
+
+func _show_results(res: Dictionary) -> void:
+	pick_open = true
+	menu.visible = false
+	_set_paused(true)
+	results_screen = Control.new()
+	results_screen.set_script(StageResults)
+	ui_layer.add_child(results_screen)
+	results_screen.setup(res, Game.run_total())
+	await results_screen.finished
+	results_screen.queue_free()
+	results_screen = null
+	pick_open = false
+
+
 func _enter_portal() -> void:
+	_floor_shards = shards.collected_count # before _save_run_score hands them to the run
 	_over = true
 	player.input_enabled = false
 	enemies.active = false
@@ -990,6 +1028,7 @@ func _enter_portal() -> void:
 	hud.show_banner("FLOOR CLEAR", NeonPalette.MINT)
 	_flash = 1.0
 	await get_tree().create_timer(0.8).timeout
+	await _run_results()
 	if not is_boss_floor:
 		await _run_pick("floor", false)
 		await get_tree().create_timer(0.5).timeout
@@ -2161,6 +2200,7 @@ func _run_screenshots(_dir: String) -> void:
 	var pv := _portal_view()
 	var shots := [
 		# name, preset, collect N shards first, anim time, player pos, look target
+		["story_banner", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["low_spawn", "Low", 0, 1.0, spawn_pos, spawn_look],
 		["medium_spawn", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["high_spawn", "High", 0, 1.0, spawn_pos, spawn_look],
@@ -2213,12 +2253,15 @@ func _run_screenshots(_dir: String) -> void:
 		["gold_chest", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["altfire", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["elements", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["stage_results_count", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["stage_results", "Medium", 0, 1.0, spawn_pos, spawn_look],
 	]
 	if is_boss_floor:
 		var bv := _boss_view()
 		# The intro card covers the screen's middle band, so the camera pitches up to drop the boss below it.
 		shots.append(["boss_intro", "Medium", 0, 1.0, bv[0], _cell_pos(_arena_center_cell(), 6.0)])
 		shots.append(["boss_fight", "Medium", 0, 1.0, bv[0], bv[1]])
+	shots.append(["end_victory", "Medium", 0, 1.0, spawn_pos, spawn_look])
 	shots.append(["end_screen", "Medium", 0, 1.0, spawn_pos, spawn_look])
 	for s in shots:
 		Graphics.set_preset(s[1])
@@ -2274,6 +2317,35 @@ func _run_screenshots(_dir: String) -> void:
 			hud.hide_boss_intro()
 			boss.debug_fight_pose()
 			hud.set_boss(boss, 0.85)
+		if s[0] == "story_banner":
+			hud.show_banner(Game.floor_name(Game.floor_index), NeonPalette.YELLOW)
+			hud.show_story_beat(Game.floor_beat(Game.floor_index))
+			await get_tree().create_timer(0.7).timeout
+		if s[0] == "stage_results_count" or s[0] == "stage_results":
+			var demo := StageScore.compute({"style": 640, "time": 71.0, "quota": 8, "kills": 11, "shards": 18,
+				"damage": 0, "melee_kills": 3, "secrets": 0})
+			demo["floor"] = Game.floor_index
+			demo["name"] = Game.floor_name(Game.floor_index)
+			demo["gold"] = 23
+			pick_screen = Control.new()
+			pick_screen.set_script(StageResults)
+			ui_layer.add_child(pick_screen)
+			pick_screen.setup(demo, int(demo["total"]) + 2140)
+			if s[0] == "stage_results_count":
+				await get_tree().create_timer(1.15).timeout
+			else:
+				await get_tree().create_timer(0.4).timeout
+				pick_screen.skip()
+				await get_tree().create_timer(0.5).timeout
+		if s[0] == "end_victory":
+			var stages: Array = []
+			for k in 5:
+				stages.append(StageScore.compute({"style": 300 + k * 90, "time": 40.0 + k * 22.0, "quota": 8, "kills": 8 + k,
+					"shards": 10 + k * 3, "damage": k % 2, "melee_kills": k, "secrets": 0}))
+			_show_end_screen({"victory": true, "score": 48210, "best_combo": 31, "floor_reached": 5, "floors_total": 5,
+				"floor_name": Game.floor_name(Game.floor_index), "bits": 482, "unlocked": [], "stages": stages,
+				"run_total": StageScore.run_total(stages), "run_grade": StageScore.run_grade(stages), "run_time": 487.31,
+				"ending": Story.ending(Game.bible), "record": {"new_best": true, "previous": 8000, "best": StageScore.run_total(stages)}})
 		if s[0] == "end_screen":
 			_show_end_screen({"victory": false, "score": shards.score, "best_combo": shards.best_combo,
 				"floor_reached": Game.floor_index + 1, "floors_total": Game.run_length(),
