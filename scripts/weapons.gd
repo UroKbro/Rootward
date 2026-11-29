@@ -5,7 +5,10 @@ extends Node3D
 ##   2 SCATTER   7 pellets in a 10 deg cone, 1 dmg each, 0.8 s, shells
 ##   3 PIPE      held beam, chains to 3 enemies within 6 m of each other, 4 dmg/s, energy 100 at 20/s
 ##   4 COMPRESS  hold up to 1.2 s, release a slow orb: pulls enemies within 5 m, then bursts for 1-6
-## Melee is its own slot (F / right mouse, any time): SLICE, replaced by a MALLET pickup.
+## Melee is its own slot (F / RB, any time): SLICE, replaced by a MALLET pickup. Right mouse / R3 is melee too, unless
+## the held gun has an ALT-FIRE CORE (Floor Forge): then it fires the alt mode (player.gd resolves it, ForgeMath.secondary_route):
+##   PING burst of 3   SCATTER heavy slug   PIPE thrown boomerang disc   COMPRESS 3 small orbs
+## The forge also fits an element (CRYO / VOLT / VOID, scripts/elements.gd) and CAPACITY (+50% ammo cap, half swap time).
 ## Upgrades (Game.loadout): OVERCLOCK fire rate, ECHO SHOT every 5th shot twice, ZOOM range and speed.
 ## Owned weapons, ammo and the current weapon live in the Game autoload (reset every run).
 ## All damage goes through game_world.apply_damage(target, amount, source_pos).
@@ -15,6 +18,9 @@ const W := preload("res://scripts/world/weapon_math.gd")
 const BossScript := preload("res://scripts/boss.gd")
 const Defs := preload("res://scripts/upgrades/defs.gd")
 const AM := preload("res://scripts/world/ability_math.gd")
+const Skins := preload("res://scripts/meta/skins.gd")
+const IM := preload("res://scripts/world/item_math.gd")
+const FM := preload("res://scripts/world/forge_math.gd")
 
 signal fired(hit: bool, kick: float)
 signal switched(id: String)
@@ -72,6 +78,9 @@ var _beam_used := 0
 var _charge_spr: Sprite3D
 var _t := 0.0
 var _shots := 0 ## counts shots for ECHO SHOT
+var _burst_left := 0 ## PING alt-fire: shots still to come
+var _burst_t := 0.0
+var _booms: Array[Dictionary] = [] ## PIPE alt-fire discs in flight
 # Melee state: remaining cooldown, the swing in progress ({} = none) and its smear dots.
 var melee_cool := 0.0
 var _swing := {}
@@ -82,7 +91,7 @@ var _melee_held := false
 func setup(world: Node, player: Node3D) -> void:
 	_world = world
 	_player = player
-	_charge_spr = NeonPalette.pixel_sprite(DEFS["compress"]["color"], 0.05, "orb")
+	_charge_spr = NeonPalette.pixel_sprite(tinted(DEFS["compress"]["color"]), 0.05, "orb")
 	_charge_spr.visible = false
 	add_child(_charge_spr)
 
@@ -127,8 +136,28 @@ static func crate_texture() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
+## The locker's weapon tint: one color for tracers, the beam and the COMPRESS orb. `base` when STOCK.
+func tinted(base: Color) -> Color:
+	var t := Skins.tint_color(String(Game.cosmetics.get("tint", "stock")))
+	return t if t.a > 0.0 else base
+
+
+## DASH-CANCEL: a dash ends melee recovery and the COMPRESS charge lock, so you can swing / charge again at once.
+func dash_cancel() -> void:
+	melee_cool = 0.0
+	if not _swing.is_empty() and _swing.get("applied", false):
+		_swing = {}
+		_hide_smear()
+	_locked = false
+
+
 func owns(id: String) -> bool:
 	return Game.owned_weapons.has(id)
+
+
+## Seconds until the current weapon can fire again (HUD RELOAD tag).
+func cool_left() -> float:
+	return _cool
 
 
 func ammo(id: String) -> float:
@@ -154,10 +183,22 @@ func give(id: String) -> void:
 	select(id)
 
 
+## Ammo cap now: the base cap x1.5 once CAPACITY & VENTING is bought for this gun (-1 = infinite).
+func cap_of(id: String) -> float:
+	return FM.ammo_cap(float(DEFS[id]["cap"]), Game.forge_state(id))
+
+
 func add_ammo(id: String, amount: float) -> void:
 	if not DEFS.has(id) or float(DEFS[id]["cap"]) < 0.0:
 		return
-	Game.weapon_ammo[id] = W.add_ammo(ammo(id), amount, float(DEFS[id]["cap"]))
+	Game.weapon_ammo[id] = W.add_ammo(ammo(id), amount, cap_of(id))
+
+
+## A forge offer was just bought: CAPACITY also fills the new half of the tank.
+func forge_applied(offer: Dictionary) -> void:
+	var id: String = offer["weapon"]
+	if offer["kind"] == FM.CAP and float(DEFS[id]["cap"]) > 0.0:
+		add_ammo(id, cap_of(id) - float(DEFS[id]["cap"]))
 
 
 ## The owned finite weapon with the emptiest tank, or "" when only PING is owned.
@@ -167,19 +208,30 @@ func emptiest_owned() -> String:
 	for id in ORDER:
 		if id == "ping" or not owns(id):
 			continue
-		var r := ammo(id) / float(DEFS[id]["cap"])
+		var r := ammo(id) / cap_of(id)
 		if r < best_r:
 			best_r = r
 			best = id
 	return best
 
 
+## Fire rate now: OVERCLOCK x KINETIC COIL (airborne or dashing) x OVERCLOCK STIM.
+func _rate() -> float:
+	var moving: bool = not _player.is_on_floor() or _player.is_dashing()
+	var stim: bool = _world.abilities != null and _world.abilities.stim_active()
+	return Game.loadout.fire_rate_now(moving, stim)
+
+
 func select(id: String) -> void:
 	if not owns(id) or id == current:
 		return
 	Game.current_weapon = id
+	Game.style.note_swap(Game.loadout.has_charm("barrel")) # OVERHEATED BARREL
+	var coins: int = Game.loadout.coins_per_swap()
+	if coins > 0 and _world != null and _world.arsenal != null:
+		_world.arsenal.toss_coins(coins) # RICOCHET COIN
 	_stop_effects()
-	_cool = maxf(_cool, 0.12)
+	_cool = maxf(_cool, FM.swap_cooldown(Game.forge_state(id))) # CAPACITY & VENTING halves it
 	switched.emit(id)
 
 
@@ -217,6 +269,7 @@ static func melee_plate_texture(id: String) -> ImageTexture:
 
 
 func _stop_effects() -> void:
+	_burst_left = 0
 	_charging = false
 	charge_t = 0.0
 	_charge_spr.visible = false
@@ -225,6 +278,14 @@ func _stop_effects() -> void:
 
 
 # ------------------------------------------------------------------ firing
+
+## One gun hit: damage through the world's single path, then the gun's element (CRYO / VOLT / VOID) if it has one.
+func _hit(target: Object, dmg: int, origin: Vector3, id: String) -> bool:
+	var did: bool = _world.apply_damage(target, dmg, origin)
+	if did and _world.elements != null:
+		_world.elements.on_hit(target, String(Game.forge_state(id)["element"]), dmg, origin)
+	return did
+
 
 ## True when the crosshair ray lands on an enemy or the boss (aim assist). One ray per call.
 func crosshair_on_target() -> bool:
@@ -267,9 +328,9 @@ func _fire_hitscan(id: String) -> void:
 	var origin := cam.global_position
 	var fwd := -cam.global_transform.basis.z
 	var muzzle := _muzzle(cam)
-	var color: Color = DEFS[id]["color"]
+	var color: Color = tinted(DEFS[id]["color"])
 	var lo = Game.loadout
-	_cool = float(DEFS[id]["cooldown"]) / lo.fire_rate_mult()
+	_cool = float(DEFS[id]["cooldown"]) / _rate()
 	if id == "scatter":
 		var spent := W.spend(ammo(id), 1.0)
 		if not spent["ok"]:
@@ -285,8 +346,10 @@ func _fire_hitscan(id: String) -> void:
 			dirs = W.pellet_dirs(fwd, W.SCATTER_PELLETS, W.SCATTER_CONE_DEG, _t * 7.0 + rep * 1.3)
 		for d in dirs:
 			var r: Dictionary = _world.ray_cast(origin, d, 80.0 * lo.projectile_mult())
+			if rep == 0 and d == dirs[0] and _world.arsenal != null:
+				_world.arsenal.try_shoot(origin, d, float(r["t"])) # coins and mines
 			var target: Object = r["target"]
-			if target != null and _world.apply_damage(target, 1, origin):
+			if target != null and _hit(target, 1, origin, id):
 				any_hit = true
 			_add_tracer(muzzle, r["end"], color if rep == 0 else NeonPalette.CREAM, TRACER_LIFE)
 	fired.emit(any_hit, 3.0 if id == "ping" else 6.0)
@@ -331,13 +394,15 @@ func _tick_pipe(held: bool, delta: float) -> void:
 	_draw_beam(pts)
 	beam_on = true
 	if not debug_hold:
+		if _world.arsenal != null: # coins and mines in the beam
+			_world.arsenal.try_shoot(origin, fwd, float(prim["t"]))
 		Game.weapon_ammo["pipe"] = W.drain(energy, PIPE_DRAIN, delta)
-		_pipe_acc += PIPE_DPS * Game.loadout.fire_rate_mult() * delta
+		_pipe_acc += PIPE_DPS * _rate() * delta
 		var any_hit := false
 		while _pipe_acc >= 1.0:
 			_pipe_acc -= 1.0
 			for n in nodes:
-				if _world.apply_damage(n, 1, origin):
+				if _hit(n, 1, origin, "pipe"):
 					any_hit = true
 		if any_hit:
 			fired.emit(true, 0.0)
@@ -351,7 +416,7 @@ func _tick_compress(held: bool, delta: float) -> void:
 	var have := ammo("compress") >= 1.0
 	if held and have and not _locked:
 		_charging = true
-		charge_t = minf(charge_t + delta * Game.loadout.fire_rate_mult(), W.CHARGE_MAX_T)
+		charge_t = minf(charge_t + delta * _rate(), W.CHARGE_MAX_T)
 		_update_charge_sprite()
 		return
 	if _charging:
@@ -390,12 +455,159 @@ func _launch_orb(t: float) -> void:
 	fired.emit(false, 5.0)
 
 
-func _spawn_orb(pos: Vector3, dir: Vector3, dmg: int, ratio: float, speed: float) -> void:
-	var spr := NeonPalette.pixel_sprite(DEFS["compress"]["color"], 0.07, "orb")
+func _spawn_orb(pos: Vector3, dir: Vector3, dmg: int, ratio: float, speed: float, radius := ORB_RADIUS) -> void:
+	var spr := NeonPalette.pixel_sprite(tinted(DEFS["compress"]["color"]), 0.07, "orb")
 	add_child(spr)
 	spr.global_position = pos
 	_orbs.append({"node": spr, "pos": pos, "dir": dir, "dmg": dmg, "ratio": ratio, "speed": speed,
-		"age": 0.0, "state": "fly", "state_t": 0.0})
+		"age": 0.0, "state": "fly", "state_t": 0.0, "radius": radius})
+
+
+# ------------------------------------------------------------------ alt-fire (ALT-FIRE CORE)
+
+## True when `id` (default: the held gun) has an ALT-FIRE CORE.
+func has_alt(id := "") -> bool:
+	return bool(Game.forge_state(id if id != "" else current)["alt"])
+
+
+## Called every physics frame by the player with the right-mouse state, already routed (alt only when the gun has the core).
+func alt_trigger(held: bool, _delta: float) -> void:
+	if not held or not active or _cool > 0.0 or beam_on or _charging or _burst_left > 0 or not has_alt():
+		return
+	match current:
+		"ping": _alt_burst()
+		"scatter": _alt_slug()
+		"pipe": _alt_boomerang()
+		"compress": _alt_split()
+
+
+## One alt-fire ray: damage `dmg` through the gun's own hit path (element included), tracer in `color`.
+func _alt_ray(id: String, dmg: int, color: Color, kick: float) -> bool:
+	var cam: Camera3D = _player.camera
+	var origin := cam.global_position
+	var fwd := -cam.global_transform.basis.z
+	var r: Dictionary = _world.ray_cast(origin, fwd, 80.0 * Game.loadout.projectile_mult())
+	if _world.arsenal != null:
+		_world.arsenal.try_shoot(origin, fwd, float(r["t"]))
+	var hit := false
+	if r["target"] != null:
+		hit = _hit(r["target"], dmg, origin, id)
+	_add_tracer(_muzzle(cam), r["end"], color, TRACER_LIFE * 2.0)
+	fired.emit(hit, kick)
+	return hit
+
+
+func _alt_burst() -> void:
+	_cool = FM.BURST_COOL / _rate()
+	_burst_left = FM.BURST_SHOTS - 1
+	_burst_t = FM.BURST_GAP
+	_alt_ray("ping", FM.BURST_DAMAGE, tinted(DEFS["ping"]["color"]), 2.0)
+
+
+func _alt_slug() -> void:
+	var spent := W.spend(ammo("scatter"), FM.SLUG_COST)
+	if not spent["ok"]:
+		return
+	Game.weapon_ammo["scatter"] = spent["ammo"]
+	_cool = FM.SLUG_COOL / _rate()
+	_alt_ray("scatter", FM.SLUG_DAMAGE, NeonPalette.CREAM, 9.0)
+	if ammo("scatter") < 1.0:
+		_auto_switch()
+
+
+func _alt_boomerang() -> void:
+	var spent := W.spend(ammo("pipe"), FM.BOOM_COST)
+	if not spent["ok"]:
+		return
+	Game.weapon_ammo["pipe"] = spent["ammo"]
+	_cool = FM.BOOM_COOL / _rate()
+	var cam: Camera3D = _player.camera
+	var spr := NeonPalette.pixel_sprite(tinted(DEFS["pipe"]["color"]), 0.09, "orb")
+	add_child(spr)
+	var pos := _muzzle(cam)
+	spr.global_position = pos
+	_booms.append({"node": spr, "pos": pos, "dir": -cam.global_transform.basis.z, "state": "out",
+		"dist": 0.0, "age": 0.0, "hit": []})
+	fired.emit(false, 3.0)
+
+
+func _alt_split() -> void:
+	var spent := W.spend(ammo("compress"), FM.SPLIT_COST)
+	if not spent["ok"]:
+		return
+	Game.weapon_ammo["compress"] = spent["ammo"]
+	_cool = FM.SPLIT_COOL / _rate()
+	var cam: Camera3D = _player.camera
+	var fwd := -cam.global_transform.basis.z
+	var speed := ORB_SPEED * 1.3 * Game.loadout.projectile_mult()
+	for k in FM.SPLIT_COUNT:
+		var off := (k - (FM.SPLIT_COUNT - 1) * 0.5) * FM.SPLIT_SPREAD_DEG
+		_spawn_orb(_muzzle(cam), fwd.rotated(Vector3.UP, deg_to_rad(off)), FM.SPLIT_DAMAGE, 0.3, speed, 2.4)
+	fired.emit(false, 4.0)
+	if ammo("compress") < 1.0:
+		_auto_switch()
+
+
+func _update_burst(delta: float) -> void:
+	if _burst_left <= 0:
+		return
+	_burst_t -= delta
+	if _burst_t <= 0.0:
+		_burst_left -= 1
+		_burst_t = FM.BURST_GAP
+		_alt_ray("ping", FM.BURST_DAMAGE, tinted(DEFS["ping"]["color"]), 2.0)
+
+
+## The PIPE disc flies out FM.BOOM_RANGE m (or to a wall), then homes back to the player; each enemy is hit once per leg.
+func _update_booms(delta: float) -> void:
+	for b in _booms.duplicate():
+		var spr: Sprite3D = b["node"]
+		b["age"] = float(b["age"]) + delta
+		var pos: Vector3 = b["pos"]
+		var step := FM.BOOM_SPEED * delta
+		var done: bool = float(b["age"]) > FM.BOOM_LIFE
+		if b["state"] == "out":
+			var d: Vector3 = b["dir"]
+			if _world.wall_dist(pos, d, step + 0.3) < step + 0.3 or float(b["dist"]) >= FM.BOOM_RANGE:
+				b["state"] = "back"
+				b["hit"] = []
+			else:
+				pos += d * step
+				b["dist"] = float(b["dist"]) + step
+		else:
+			var to: Vector3 = (_player.global_position + Vector3(0, 1.2, 0)) - pos
+			if to.length() <= step + 0.7:
+				done = true
+			else:
+				pos += to.normalized() * step
+		b["pos"] = pos
+		if done:
+			spr.queue_free()
+			_booms.erase(b)
+			continue
+		spr.global_position = pos
+		spr.scale = Vector3.ONE * (1.1 + 0.35 * sin(float(b["age"]) * 40.0))
+		_boom_hits(b, pos)
+
+
+func _boom_hits(b: Dictionary, pos: Vector3) -> void:
+	var hit: Array = b["hit"]
+	if _world.arsenal != null:
+		_world.arsenal.try_hit_point(pos, 0.6) # coins and mines on the path
+	for e in _world.enemies.enemies.duplicate():
+		var m := e as Node3D
+		if is_instance_valid(m) and not hit.has(m) and pos.distance_to(m.call("center")) <= 1.1:
+			hit.append(m)
+			_hit(m, FM.BOOM_DAMAGE, pos, "pipe")
+	var bs: Node3D = _world.boss
+	if bs != null and is_instance_valid(bs) and bs.is_alive() and not hit.has(bs) \
+			and pos.distance_to(bs.center()) <= BossScript.RADIUS + 0.4:
+		hit.append(bs)
+		_hit(bs, FM.BOOM_DAMAGE, pos, "pipe")
+
+
+func boom_count() -> int:
+	return _booms.size()
 
 
 # ------------------------------------------------------------------ melee
@@ -479,6 +691,10 @@ func _melee_hit(def: Dictionary) -> void:
 		if AM.arc_hit(origin, fwd, b.global_position, reach, arc, BossScript.RADIUS):
 			if _world.apply_damage(b, dmg, origin):
 				hit_any = true
+	if _world.arsenal != null and _world.arsenal.try_melee(origin + Vector3(0, 1.0, 0), fwd, reach, arc):
+		hit_any = true
+	if Game.loadout.has_charm("parry") and _parry(origin, fwd, reach, arc):
+		hit_any = true
 	var shock := float(def["shock"])
 	if shock > 0.0:
 		for e in _world.enemies.enemies.duplicate():
@@ -492,6 +708,49 @@ func _melee_hit(def: Dictionary) -> void:
 		_world.flash(0.5)
 	_world.melee_active = false
 	fired.emit(hit_any, 4.0 if hit_any else 1.5)
+
+
+## PARRY RESONATOR: bolts inside the swing fly back at 3x speed toward the nearest enemy in front.
+func _parry(origin: Vector3, fwd: Vector3, reach: float, arc: float) -> bool:
+	var aim := Vector3.ZERO
+	var best := 30.0
+	for e in _world.enemies.enemies:
+		var m := e as Node3D
+		if not is_instance_valid(m):
+			continue
+		var to := m.global_position - origin
+		to.y = 0.0
+		if to.dot(fwd) > 0.0 and to.length() < best:
+			best = to.length()
+			aim = m.call("center")
+	var n: int = _world.projectiles.reflect_in_arc(origin, fwd, reach + 0.6, arc * 1.3, aim)
+	if n <= 0:
+		return false
+	_player.on_parry() # PARRY VENT
+	_player.refill_dash()
+	_world.flash(0.7)
+	_world.arsenal.ring(origin + Vector3(0, 0.6, 0) + fwd * 1.2, NeonPalette.MINT, 1.2, 10)
+	Game.style.add_event("parry", "parry", 1, "PARRY")
+	return true
+
+
+## SLAM BOOTS landing: a shockwave sized by the fall. Returns the forward launch speed (0 = fall too short).
+func slam_impact(fall: float, pos: Vector3) -> float:
+	var r := IM.slam(fall)
+	if float(r["radius"]) <= 0.0:
+		return 0.0
+	var radius: float = r["radius"]
+	_shockwave(pos, radius, NeonPalette.ORANGE)
+	_world.flash(0.8)
+	for e in _world.enemies.enemies.duplicate():
+		var m := e as Node3D
+		if is_instance_valid(m) and Vector2(m.global_position.x - pos.x, m.global_position.z - pos.z).length() <= radius:
+			_world.apply_damage(m, int(r["damage"]), pos, 0)
+	var b: Node3D = _world.boss
+	if b != null and is_instance_valid(b) and b.is_alive() \
+			and Vector2(b.global_position.x - pos.x, b.global_position.z - pos.z).length() <= radius + BossScript.RADIUS:
+		_world.apply_damage(b, int(r["damage"]), pos, 0)
+	return float(r["launch"])
 
 
 func _shockwave(origin: Vector3, radius: float, col: Color) -> void:
@@ -543,6 +802,8 @@ func _physics_process(delta: float) -> void:
 		return
 	_t += delta
 	_update_swing(delta)
+	_update_burst(delta)
+	_update_booms(delta)
 	for tr in _tracers.duplicate():
 		tr["life"] = float(tr["life"]) - delta
 		if float(tr["life"]) <= 0.0:
@@ -575,6 +836,8 @@ func _update_orb(o: Dictionary, delta: float) -> void:
 		if step > 0.0:
 			var d: Vector3 = o["dir"]
 			var wall: float = _world.wall_dist(pos, d, step + 0.3)
+			if _world.arsenal != null:
+				_world.arsenal.try_hit_point(pos, 0.3) # coins and mines on the flight path
 			var contact := wall < step + 0.3 or _orb_touching(pos) or float(o["age"]) >= ORB_LIFE
 			if contact:
 				o["state"] = "pull"
@@ -585,9 +848,10 @@ func _update_orb(o: Dictionary, delta: float) -> void:
 				spr.global_position = pos
 		return
 	o["state_t"] = float(o["state_t"]) + delta
-	_pull_enemies(pos, delta)
+	var o_radius := float(o.get("radius", ORB_RADIUS))
+	_pull_enemies(pos, delta, o_radius)
 	if float(o["state_t"]) >= ORB_PULL_TIME:
-		_explode(pos, int(o["dmg"]))
+		_explode(pos, int(o["dmg"]), o_radius)
 		spr.queue_free()
 		_orbs.erase(o)
 
@@ -604,28 +868,31 @@ func _orb_touching(pos: Vector3) -> bool:
 	return false
 
 
-func _pull_enemies(pos: Vector3, delta: float) -> void:
+func _pull_enemies(pos: Vector3, delta: float, radius := ORB_RADIUS) -> void:
 	for e in _world.enemies.enemies:
 		var m := e as Node3D
 		var to := pos - (m.call("center") as Vector3)
 		to.y = 0.0
 		var d := to.length()
-		if d > ORB_RADIUS or d < 0.6:
+		if d > radius or d < 0.6:
 			continue
 		var np := m.global_position + to / d * minf(PULL_SPEED * delta, d - 0.5)
 		if _world.enemies.is_open_pos(np):
 			m.global_position = np
 
 
-func _explode(pos: Vector3, dmg: int) -> void:
-	var col: Color = DEFS["compress"]["color"]
+func _explode(pos: Vector3, dmg: int, radius := ORB_RADIUS) -> void:
+	var col: Color = tinted(DEFS["compress"]["color"])
+	if _world.arsenal != null:
+		while _world.arsenal.try_hit_point(pos, radius - 0.9): # the blast pops coins and mines in its radius
+			pass
 	for e in _world.enemies.enemies.duplicate():
-		if pos.distance_to((e as Node3D).call("center")) <= ORB_RADIUS:
-			_world.apply_damage(e, dmg, pos)
+		if pos.distance_to((e as Node3D).call("center")) <= radius:
+			_hit(e, dmg, pos, "compress")
 	var b: Node3D = _world.boss
 	if b != null and is_instance_valid(b) and b.is_alive():
-		if pos.distance_to(b.global_position + Vector3(0, BossScript.CORE_Y, 0)) <= ORB_RADIUS + BossScript.RADIUS:
-			_world.apply_damage(b, dmg, pos)
+		if pos.distance_to(b.global_position + Vector3(0, BossScript.CORE_Y, 0)) <= radius + BossScript.RADIUS:
+			_hit(b, dmg, pos, "compress")
 	_world.flash(0.7)
 	var cols := [col, NeonPalette.CREAM, NeonPalette.YELLOW]
 	for i in 18:
@@ -634,7 +901,7 @@ func _explode(pos: Vector3, dmg: int) -> void:
 		add_child(spr)
 		spr.global_position = pos
 		var out := Vector3(cos(a), 0.15 * sin(i * 2.0), sin(a))
-		_fx.append({"node": spr, "vel": out * ORB_RADIUS / 0.4, "life": 0.4, "max": 0.4})
+		_fx.append({"node": spr, "vel": out * radius / 0.4, "life": 0.4, "max": 0.4})
 
 
 # ------------------------------------------------------------------ pixel sprites
@@ -674,7 +941,7 @@ func _add_tracer(from: Vector3, to: Vector3, color: Color, life: float) -> void:
 
 
 func _draw_beam(pts: Array[Vector3]) -> void:
-	var cols := [NeonPalette.MINT, NeonPalette.CREAM, NeonPalette.CYAN]
+	var cols := [tinted(NeonPalette.MINT), NeonPalette.CREAM, tinted(NeonPalette.CYAN)]
 	var used := 0
 	for s in pts.size() - 1:
 		var a := pts[s]
@@ -746,6 +1013,9 @@ func debug_clear() -> void:
 	for o in _orbs:
 		(o["node"] as Node).queue_free()
 	_orbs.clear()
+	for bm in _booms:
+		(bm["node"] as Node).queue_free()
+	_booms.clear()
 	debug_swing_clear()
 	for tr in _tracers:
 		(tr["node"] as Node).queue_free()

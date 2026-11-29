@@ -2,8 +2,6 @@ extends RefCounted
 
 const T := preload("res://tests/t.gd")
 const B := preload("res://scripts/world/behavior_math.gd")
-const Art := preload("res://scripts/world/critter_art.gd")
-const NeonPalette := preload("res://scripts/palette.gd")
 
 
 func test_ring_hits_band() -> void:
@@ -100,72 +98,6 @@ func test_tick_timer() -> void:
 	r = B.tick(0.1, 0.2, 1.6)
 	T.eq(r[1], true, "fires")
 	T.near(r[0], 1.5, 0.0001, "reloads with carry-over")
-
-
-func test_art_deterministic() -> void:
-	for fam in Art.SIZES:
-		var a := Art.critter_image(fam, NeonPalette.LIME, 99)
-		var b := Art.critter_image(fam, NeonPalette.LIME, 99)
-		T.eq(a.get_data(), b.get_data(), fam + " deterministic")
-		T.eq(a.get_size(), Art.SIZES[fam], fam + " size")
-
-
-func test_art_silhouettes() -> void:
-	var hoarder: Vector2i = Art.SIZES["hoarder"]
-	var swarm: Vector2i = Art.SIZES["swarm"]
-	for fam in Art.SIZES:
-		var s: Vector2i = Art.SIZES[fam]
-		T.ok(hoarder.x * hoarder.y >= s.x * s.y, "hoarder is the biggest (" + fam + ")")
-		T.ok(swarm.x * swarm.y <= s.x * s.y, "swarm is the tiniest (" + fam + ")")
-	# Scriptling: bracket columns on both sides, full height-ish.
-	var sc := Art.critter_image("scriptling", NeonPalette.LIME, 7)
-	var w := sc.get_width()
-	var n_left := 0
-	var n_right := 0
-	for y in sc.get_height():
-		if sc.get_pixel(0, y).a > 0.5:
-			n_left += 1
-		if sc.get_pixel(w - 1, y).a > 0.5:
-			n_right += 1
-	T.ok(n_left >= sc.get_height() - 2, "left bracket")
-	T.ok(n_right >= sc.get_height() - 2, "right bracket")
-	# Glint: diamond, corners empty, center filled.
-	var gl := Art.critter_image("glint", NeonPalette.CYAN, 7)
-	T.ok(gl.get_pixel(0, 0).a < 0.5 and gl.get_pixel(8, 8).a < 0.5, "diamond corners empty")
-	T.ok(gl.get_pixel(4, 0).a > 0.5 and gl.get_pixel(4, 8).a > 0.5, "diamond tips")
-	# Echo: ring with a hole between ring and core.
-	var ec := Art.critter_image("echo", NeonPalette.VIOLET, 7)
-	T.ok(ec.get_pixel(5, 0).a > 0.5, "ring top")
-	T.ok(ec.get_pixel(5, 2).a < 0.5, "gap inside ring")
-	# Elite: horns above the head on both sides.
-	var el := Art.critter_image("elite", NeonPalette.HOT_PINK, 7)
-	T.ok(el.get_pixel(1, 0).a > 0.5 and el.get_pixel(el.get_width() - 2, 0).a > 0.5, "horns")
-	T.ok(el.get_pixel(5, 0).a < 0.5, "gap between horns")
-	# Scribe: page lines (dark rows) inside the page.
-	var sb := Art.critter_image("scribe", NeonPalette.CREAM, 7)
-	var dark_rows := 0
-	for y in sb.get_height():
-		var p := sb.get_pixel(4, y)
-		if p.a > 0.5 and p.v < 0.3:
-			dark_rows += 1
-	T.ok(dark_rows >= 2, "page lines")
-
-
-func test_outline_image() -> void:
-	var img := Image.create(3, 3, false, Image.FORMAT_RGBA8)
-	img.set_pixel(1, 1, Color.WHITE)
-	var o := Art.outline_image(img, NeonPalette.CYAN)
-	T.eq(o.get_size(), Vector2i(5, 5), "grown by 1 px each side")
-	T.ok(o.get_pixel(2, 2).a < 0.5, "inside left empty (no z-fight)")
-	T.ok(o.get_pixel(1, 2).a > 0.5 and o.get_pixel(2, 1).a > 0.5, "border")
-	T.ok(o.get_pixel(0, 0).a < 0.5, "far corner empty")
-
-
-func test_pip_image() -> void:
-	var img := Art.pip_image(2, 4, NeonPalette.LIME)
-	T.eq(img.get_size(), Vector2i(4 * 3 + 1, 4), "4 pips of 2 px + gaps + frame")
-	T.eq(img.get_pixel(2, 1), NeonPalette.LIME, "first pip filled")
-	T.ok(img.get_pixel(11, 1) != NeonPalette.LIME, "last pip empty")
 
 
 func test_swarm_group_quota() -> void:

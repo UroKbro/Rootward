@@ -3,18 +3,23 @@ extends CharacterBody3D
 const NeonPalette := preload("res://scripts/palette.gd")
 const AM := preload("res://scripts/world/ability_math.gd")
 const Inputs := preload("res://scripts/input_setup.gd")
+const Pace := preload("res://scripts/world/pace.gd")
+const Talents := preload("res://scripts/meta/talents.gd")
+const IM := preload("res://scripts/world/item_math.gd")
+const SkinBody := preload("res://scripts/meta/skin_body.gd")
+const ForgeMath := preload("res://scripts/world/forge_math.gd")
 ## Player: momentum movement, jump, dash, mouse look, and a first/third-person camera (V).
 ## M1 adds the full move set (slide, double jump, wall-kick, coyote time).
 
-const BASE_SPEED := 9.0
+## Pace numbers live in one block: scripts/world/pace.gd (PACE TUNABLES).
+const BASE_SPEED := Pace.PLAYER_SPEED
 @export var max_speed := BASE_SPEED
-@export var accel := 70.0
-@export var air_accel := 25.0
-@export var friction := 10.0
-@export var jump_velocity := 6.5
-@export var gravity := 20.0
-@export var dash_speed := 22.0
-@export var dash_cooldown := 1.5 ## seconds; longer per your review, upgrades can shorten it later
+@export var accel := Pace.GROUND_ACCEL
+@export var air_accel := Pace.AIR_ACCEL
+@export var jump_velocity := Pace.JUMP_VELOCITY
+@export var gravity := Pace.GRAVITY
+@export var dash_speed := Pace.DASH_SPEED
+@export var dash_cooldown := Pace.DASH_COOLDOWN ## seconds per charge
 @export var mouse_sensitivity := 0.0025
 const STICK_LOOK_RATE := 3.4 ## rad/s at full right-stick deflection, before the sensitivity setting
 const ASSIST_PERIOD := 0.08 ## aim assist re-checks the crosshair this often (one ray, not per frame)
@@ -35,6 +40,9 @@ var _dash_charges := 1
 var _dash_gap := 0.0 ## seconds until the next dash is allowed
 var max_dash := 1
 var _bob_t := 0.0
+var _since_landed := 99.0 ## seconds on the ground since the last landing (bunny-hop window)
+var _was_on_floor := true
+var _dash_carry := 0.0 ## seconds left of the drag-free window after a dash starts
 var input_enabled := true
 var _swallow := false ## after a menu closes, jump/dash/shoot/melee/abilities stay dead until released
 
@@ -43,6 +51,7 @@ signal damaged(amount: int)
 signal died
 signal fired(hit: bool)
 signal backed_up ## the BACKUP charm revived the player
+signal barrier_raised ## EMERGENCY BARRIER kicked in
 
 const MAX_HEALTH := 100
 const MAX_SHIELD := 60
@@ -56,6 +65,14 @@ var health := float(MAX_HEALTH)
 var shield := float(MAX_SHIELD)
 var _since_hit := 99.0
 var invuln := 0.0
+var barrier_used := false ## EMERGENCY BARRIER: once per floor (the player is rebuilt every floor)
+var _kicks := 0 ## WALL-KICK jumps used since last touching the ground
+var damage_log: Array = [] ## recent hits {t, hp, shield} for OVERCLOCK STIM (last 5 s)
+var _clock := 0.0
+var _engine_t := 0.0 ## BLOOD ENGINE: seconds of +40% move speed left
+var _slamming := false ## SLAM BOOTS dive in progress
+var _air_top := 0.0 ## highest point of the current jump (slam fall distance)
+const SLAM_SPEED := 26.0
 ## The weapon system (scripts/weapons.gd), set by game_world. Fires on the trigger, 1-4 / wheel switch.
 var weapons: Node
 ## The ability runtime (scripts/abilities.gd), set by game_world. ability_1 / ability_2 use the two slots.
@@ -70,7 +87,14 @@ func take_damage(amount: int) -> void:
 	var to_shield := minf(shield, amount)
 	shield -= to_shield
 	health -= amount - to_shield
+	IM.log_push(damage_log, _clock, float(amount) - to_shield, to_shield)
+	if Game.loadout.has_charm("engine"):
+		_engine_t = IM.ENGINE_TIME
 	damaged.emit(amount)
+	if Talents.barrier_ready(health, max_health, barrier_used, Game.loadout.fx.get("barrier", false)):
+		barrier_used = true
+		invuln = Talents.BARRIER_TIME
+		barrier_raised.emit()
 	if health <= 0.0:
 		if Game.loadout.try_backup():
 			health = maxf(1.0, round(max_health * 0.3))
@@ -85,6 +109,38 @@ func take_damage(amount: int) -> void:
 func heal(amount: float) -> void:
 	if health > 0.0:
 		health = minf(health + amount, float(max_health))
+
+
+## Seconds since the player node was built (the damage log's clock).
+func clock() -> float:
+	return _clock
+
+
+## True during a dash's drag-free window (KINETIC COIL counts it as "in motion").
+func is_dashing() -> bool:
+	return _dash_carry > 0.0
+
+
+## PARRY RESONATOR: a parry refills one dash charge.
+func refill_dash() -> void:
+	_dash_charges = mini(_dash_charges + 1, max_dash)
+	if _dash_charges >= max_dash:
+		_dash_timer = 0.0
+
+
+func engine_left() -> float:
+	return _engine_t
+
+
+## PARRY VENT: a parry heals 10. PARRY RESONATOR calls this when it reflects a bolt.
+func on_parry() -> void:
+	if Game.loadout.fx.get("parry_vent", false):
+		heal(Talents.PARRY_VENT_HEAL)
+
+
+## PARRY VENT: a kill made while airborne heals 10 too.
+func on_airborne_kill() -> void:
+	on_parry()
 
 
 func revive() -> void:
@@ -126,6 +182,13 @@ func dash_ready_ratio() -> float:
 	return 1.0 - _dash_timer / dash_cooldown
 
 
+## 0..1 refill of the next dash charge still recharging (1.0 when every charge is ready).
+func dash_refill_ratio() -> float:
+	if _dash_charges >= max_dash:
+		return 1.0
+	return clampf(1.0 - _dash_timer / dash_cooldown, 0.0, 1.0)
+
+
 func dash_charges() -> int:
 	return _dash_charges
 
@@ -163,38 +226,19 @@ func _ready() -> void:
 	_apply_view(false)
 
 
-## Chunky low-poly runner in the Neon Arcade palette. Only shown in third person.
+## Chunky low-poly runner in the selected skin (scripts/meta/skins.gd). Only shown in third person.
 func _build_body() -> void:
-	body_visual = Node3D.new()
+	body_visual = SkinBody.build(String(Game.cosmetics.get("skin", "default")))
 	add_child(body_visual)
-	var parts := [
-		# mesh, size/radius, position, color
-		["capsule", Vector2(0.38, 1.3), Vector3(0, 0.75, 0), NeonPalette.VIOLET],
-		["box", Vector3(0.62, 0.42, 0.5), Vector3(0, 1.55, 0), NeonPalette.CYAN],
-		["box", Vector3(0.5, 0.14, 0.12), Vector3(0, 1.58, -0.26), NeonPalette.YELLOW],
-		["box", Vector3(0.36, 0.5, 0.18), Vector3(0, 1.05, 0.32), NeonPalette.HOT_PINK],
-	]
-	for part in parts:
-		var mi := MeshInstance3D.new()
-		if part[0] == "capsule":
-			var cm := CapsuleMesh.new()
-			cm.radius = part[1].x
-			cm.height = part[1].y
-			cm.radial_segments = 6
-			cm.rings = 2
-			mi.mesh = cm
-		else:
-			var bm := BoxMesh.new()
-			bm.size = part[1]
-			mi.mesh = bm
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = part[3]
-		mat.diffuse_mode = BaseMaterial3D.DIFFUSE_TOON
-		mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-		mat.roughness = 1.0
-		mi.material_override = mat
-		mi.position = part[2]
-		body_visual.add_child(mi)
+
+
+## Swaps the body for another skin (the locker and the screenshots use it).
+func set_skin(id: String) -> void:
+	var vis := body_visual.visible
+	body_visual.queue_free()
+	body_visual = SkinBody.build(id)
+	body_visual.visible = vis
+	add_child(body_visual)
 
 
 func toggle_view() -> void:
@@ -216,7 +260,7 @@ func swallow_until_release() -> void:
 
 
 func _gated_held() -> bool:
-	for a in ["jump", "dash", "shoot", "melee", "ability_1", "ability_2"]:
+	for a in ["jump", "dash", "shoot", "melee", "alt_fire", "ability_1", "ability_2", "ability_3"]:
 		if Input.is_action_pressed(a):
 			return true
 	return false
@@ -242,6 +286,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			abilities.use(0)
 		elif event.is_action_pressed("ability_2"):
 			abilities.use(1)
+		elif event.is_action_pressed("ability_3"):
+			abilities.use(2)
 
 
 ## Turns the view by a yaw/pitch delta in radians (mouse motion, right stick and look keys share it).
@@ -277,6 +323,11 @@ func look_at_point(target: Vector3) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_clock += delta
+	_engine_t = maxf(_engine_t - delta, 0.0)
+	if abilities != null and abilities.stim_active():
+		_dash_charges = max_dash # OVERCLOCK STIM: infinite dash
+		_dash_timer = 0.0
 	var dt := AM.dash_tick(_dash_charges, max_dash, _dash_timer, dash_cooldown, delta)
 	_dash_charges = dt["charges"]
 	_dash_timer = dt["timer"]
@@ -289,7 +340,20 @@ func _physics_process(delta: float) -> void:
 	if weapons != null:
 		var live := acting and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 		weapons.trigger(live and Input.is_action_pressed("shoot"), delta)
-		weapons.melee_tick(live and Input.is_action_pressed("melee") and not Inputs.melee_blocked, delta)
+		# Right mouse / R3 is resolved here, in one place: the held gun's alt-fire when it has an ALT-FIRE CORE,
+		# otherwise melee. F / RB are always melee.
+		var alt_down := live and Input.is_action_pressed("alt_fire")
+		var alt_route: String = ForgeMath.secondary_route(weapons.has_alt())
+		weapons.alt_trigger(alt_down and alt_route == "alt", delta)
+		var melee_pressed := Input.is_action_pressed("melee") or (alt_down and alt_route == "melee")
+		var melee_just := Input.is_action_just_pressed("melee") or (Input.is_action_just_pressed("alt_fire") and alt_route == "melee")
+		var want_melee := live and melee_pressed and not Inputs.melee_blocked
+		if live and not is_on_floor() and not _slamming and melee_just \
+				and Game.loadout.has_charm("slam"):
+			_slamming = true # SLAM BOOTS: melee in the air dives instead of swinging
+		if _slamming:
+			want_melee = false
+		weapons.melee_tick(want_melee, delta)
 
 	var wish := Vector3.ZERO
 	if input_enabled:
@@ -299,34 +363,69 @@ func _physics_process(delta: float) -> void:
 		_wish_mag = clampf(iv.length(), 0.0, 1.0)
 		wish = wish.normalized()
 
+	_dash_carry = maxf(_dash_carry - delta, 0.0)
+	var speed_cap := max_speed * IM.engine_mult(_engine_t)
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
-	if is_on_floor():
-		# Friction only when not pushing in the move direction, so stops feel crisp.
-		if wish == Vector3.ZERO or hv.dot(wish) < 0.0:
-			hv = hv.move_toward(Vector3.ZERO, friction * max_speed * delta)
-		hv = _accelerate(hv, wish, accel, delta)
+	var on_floor := is_on_floor()
+	_since_landed = Pace.landed_tick(_since_landed, on_floor, _was_on_floor, delta)
+	_was_on_floor = on_floor
+	if on_floor:
+		# No speed loss right after landing (bunny-hop window); then friction / overspeed drag.
+		hv = Pace.ground_velocity(hv, wish, _wish_mag, speed_cap, _since_landed, delta, accel, _dash_carry)
 	else:
-		hv = _accelerate(hv, wish, air_accel, delta)
+		hv = Pace.air_velocity(hv, wish, _wish_mag, speed_cap, delta, air_accel)
 
 	_dash_gap = AM.dash_gap_tick(_dash_gap, delta)
 	if acting and Input.is_action_pressed("dash") and _dash_charges > 0 and _dash_gap <= 0.0:
 		_dash_gap = AM.DASH_GAP
 		var dir := wish if wish != Vector3.ZERO else -transform.basis.z
 		hv = dir * dash_speed
+		_dash_carry = Pace.DASH_CARRY
+		if Game.loadout.fx.get("dash_cancel", false) and weapons != null:
+			weapons.dash_cancel()
 		var du := AM.dash_use(_dash_charges, _dash_timer, dash_cooldown)
 		_dash_charges = du["charges"]
 		_dash_timer = du["timer"]
 		dashed.emit()
+
+	# WALL-KICK: jump off a wall in mid-air, up to 3 times until you land.
+	if on_floor:
+		_kicks = 0
+	elif acting and Game.loadout.fx.get("wall_kick", false) and _kicks < Talents.WALL_KICKS \
+			and is_on_wall() and Input.is_action_just_pressed("jump"):
+		_kicks += 1
+		var kv := Talents.wall_kick_velocity(velocity, get_wall_normal(), jump_velocity)
+		hv = Vector3(kv.x, 0.0, kv.z)
+		velocity.y = kv.y
+		_dash_carry = 0.2
 
 	velocity.x = hv.x
 	velocity.z = hv.z
 	if is_on_floor():
 		if acting and Input.is_action_pressed("jump"):
 			velocity.y = jump_velocity
+	elif _slamming:
+		velocity.y = -SLAM_SPEED
+		velocity.x *= 0.9
+		velocity.z *= 0.9
 	else:
 		velocity.y -= gravity * delta
 
+	if is_on_floor():
+		_air_top = global_position.y
+	else:
+		_air_top = maxf(_air_top, global_position.y)
 	move_and_slide()
+	if _slamming and is_on_floor():
+		_slamming = false
+		if weapons != null:
+			var fwd := -transform.basis.z
+			fwd.y = 0.0
+			var launch: float = weapons.slam_impact(_air_top - global_position.y, global_position)
+			if launch > 0.0:
+				velocity.x = fwd.normalized().x * launch
+				velocity.z = fwd.normalized().z * launch
+				_dash_carry = 0.5
 
 	# Light head bob and a FOV kick while dashing.
 	var speed := Vector2(velocity.x, velocity.z).length()
@@ -337,12 +436,3 @@ func _physics_process(delta: float) -> void:
 	body_visual.rotation.x = lerpf(body_visual.rotation.x, -clampf(speed / max_speed, 0.0, 1.5) * 0.12, 1.0 - exp(-8.0 * delta))
 	var target_fov := 90.0 + clampf((speed - max_speed) * 1.2, 0.0, 14.0)
 	camera.fov = lerpf(camera.fov, target_fov, 1.0 - exp(-10.0 * delta))
-
-
-func _accelerate(hv: Vector3, wish: Vector3, a: float, delta: float) -> Vector3:
-	if wish == Vector3.ZERO:
-		return hv
-	# Only cap speed along the wish direction, so dashes keep their momentum.
-	var along := hv.dot(wish)
-	var add := clampf(max_speed * _wish_mag - along, 0.0, a * delta)
-	return hv + wish * add

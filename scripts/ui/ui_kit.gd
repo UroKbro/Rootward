@@ -221,3 +221,42 @@ static func apply_theme() -> void:
 	theme.set_color("font_focus_color", "Button", Color.WHITE)
 	theme.set_color("font_pressed_color", "Button", NeonPalette.NIGHT)
 	theme.set_color("font_disabled_color", "Button", Color(NeonPalette.CREAM, 0.35))
+
+
+# ------------------------------------------------------------------ bits (currency)
+
+## Silkscreen has no diamond glyph, so the bits mark is drawn: a small night-outlined diamond.
+static func draw_diamond(ci: CanvasItem, center: Vector2, r: float, color: Color) -> void:
+	var outer := PackedVector2Array([center + Vector2(0, -r - 2), center + Vector2(r + 2, 0), center + Vector2(0, r + 2), center + Vector2(-r - 2, 0)])
+	var inner := PackedVector2Array([center + Vector2(0, -r), center + Vector2(r, 0), center + Vector2(0, r), center + Vector2(-r, 0)])
+	ci.draw_colored_polygon(outer, NeonPalette.NIGHT)
+	ci.draw_colored_polygon(inner, color)
+	ci.draw_colored_polygon(PackedVector2Array([center + Vector2(0, -r), center + Vector2(r, 0), center]), color.lightened(0.35))
+
+
+## A drawn diamond as a control (size x size px).
+static func diamond(size := 16, color: Color = NeonPalette.MINT) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(size + 6, size + 6)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.draw.connect(func(): draw_diamond(c, c.size * 0.5, size * 0.5 - 1.0, color))
+	return c
+
+
+## "<diamond> 123": the bits mark plus an amount. Update with set_bits(chip, n).
+static func bits_chip(amount: int, size := 24, color: Color = NeonPalette.MINT) -> HBoxContainer:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.alignment = BoxContainer.ALIGNMENT_CENTER
+	var d := diamond(size * 2 / 3 if size > 16 else 12, color)
+	d.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(d)
+	var l := label(str(amount), size, color)
+	l.name = "Amount"
+	h.add_child(l)
+	return h
+
+
+static func set_bits(chip: HBoxContainer, amount: int) -> void:
+	(chip.get_node("Amount") as Label).text = str(amount)

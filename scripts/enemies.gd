@@ -1,23 +1,29 @@
 extends Node3D
 ## Roster-driven enemy spawner. Each floor's roster (scripts/world/mobgen.gd roster_for_dir) is
 ## spawned in order, staggered, >= 12 m from the player. Every enemy is a light CharacterBody3D
-## with a per-family pixel critter (scripts/world/critter_art.gd) and a behavior
-## (scripts/enemy_behaviors.gd). Kills feed the combo through `killed`.
+## with a chunky 3D toon body (scripts/mob_body.gd from the part lists in scripts/world/mob_mesh.gd)
+## and a behavior (scripts/enemy_behaviors.gd). Kills feed the combo through `killed` and shatter
+## the body into a few falling cubes. A camera-following key light reaches only the mob layer.
 ## Only roster enemies count toward the floor's kill quota; hoarder split children and swarm
 ## group members are extras.
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const MobGen := preload("res://scripts/world/mobgen.gd")
 const B := preload("res://scripts/world/behavior_math.gd")
-const Art := preload("res://scripts/world/critter_art.gd")
+const MobMesh := preload("res://scripts/world/mob_mesh.gd")
+const MobBody := preload("res://scripts/mob_body.gd")
+const Pace := preload("res://scripts/world/pace.gd")
 const Behaviors := preload("res://scripts/enemy_behaviors.gd")
 
 signal killed(pos: Vector3, color: Color, points: int, family: String)
 
 const MAX_ALIVE := 7
-const SPAWN_EVERY := 3.0
+const SPAWN_EVERY := Pace.ENEMY_SPAWN_EVERY
 const MIN_SPAWN_DIST := 12.0
-const PIXEL := 0.11
+const DEBRIS_LIFE := 0.55 ## s: shatter cubes fall, spin and shrink away within this
+const DEBRIS_PER_MOB := 5
+const DEBRIS_PER_MOB_LOW := 3
+const MAX_DEBRIS := 40 ## hard cap: the oldest cubes are freed first
 const RING_SPEED := 5.0
 const RING_MAX := 7.0
 const RING_BAND := 0.45
@@ -37,6 +43,7 @@ class Mob extends CharacterBody3D:
 	var quota := true
 	var group := 0 ## swarm group id (0 = none); a group is ONE quota kill when its last member dies
 	var shielded := false
+	var slow := 1.0 ## movement multiplier (CRYO chill sets it, scripts/elements.gd)
 	var flash := 0.0
 	var phase := 0.0
 	var timer := 0.0 ## the family's main action timer (shot, blink, pulse, shield, lunge)
@@ -46,11 +53,10 @@ class Mob extends CharacterBody3D:
 	var los := false
 	var los_timer := 0.0
 	var side := 1.0
-	var base_y := 0.6 ## sprite center height
+	var base_y := 0.6 ## body center height (the hitscan center)
 	var radius := 0.65 ## hitscan radius
-	var sprite: Sprite3D
-	var outline: Sprite3D
-	var pips: Sprite3D
+	var body: MobBody
+	var seed := 0
 
 	func center() -> Vector3:
 		return global_position + Vector3(0, base_y, 0)
@@ -61,7 +67,7 @@ var _cells: Array[Vector2i] = []
 var _open := {}
 var _cell := 3.0
 var _rng := RandomNumberGenerator.new()
-var _spawn_timer := 1.0
+var _spawn_timer := Pace.ENEMY_FIRST_SPAWN
 var _roster: Array = []
 var enemies: Array[CharacterBody3D] = []
 var active := true
@@ -80,7 +86,46 @@ var _quota_kills := 0
 var _next_group := 0
 var _rings: Array[Dictionary] = []
 var _puffs: Array[Dictionary] = []
+var _debris: Array[Dictionary] = []
 var _t := 0.0
+var _vt := 0.0 ## visual clock: advanced in _process, so animation runs at the display rate, even while inactive
+var debug_hold_pose := false ## shots: poses are driven by debug_pose only
+var _key: DirectionalLight3D
+var debug_freeze_debris := false ## shots: hold the shatter mid-flight for the capture
+
+
+func _ready() -> void:
+	# Key light for the mob layer only: follows the camera so the faces you see are lit (toon
+	# two-tone against the lavender ambient), without touching walls, pickups or the boss.
+	_key = DirectionalLight3D.new()
+	_key.light_color = Color.WHITE
+	_key.light_energy = 0.5
+	_key.light_cull_mask = MobBody.MOB_LAYER
+	_key.shadow_enabled = false
+	_key.light_specular = 0.0
+	add_child(_key)
+	Graphics.changed.connect(_on_graphics_changed)
+
+
+func _low() -> bool:
+	return Graphics.preset == "Low"
+
+
+func _on_graphics_changed() -> void:
+	for e in enemies:
+		(e as Mob).body.set_low(_low())
+
+
+## Light travels forward, right and down from the camera: front, left and top faces lit.
+func _aim_key() -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var b := cam.global_transform.basis
+	var fwd := Vector3(-b.z.x, 0, -b.z.z).normalized()
+	var right := Vector3(b.x.x, 0, b.x.z).normalized()
+	var d := (fwd * 0.5 + right * 0.7 + Vector3.DOWN * 0.9).normalized()
+	_key.global_basis = Basis.looking_at(d, Vector3.UP if absf(d.y) < 0.99 else Vector3.FORWARD)
 
 
 func setup(player: Node3D, open_cells: Array[Vector2i], cell_size: float, spawn_total := -1, rng_seed := 4242, roster: Array = []) -> void:
@@ -133,6 +178,10 @@ func target_center() -> Vector3:
 
 func _process(delta: float) -> void:
 	_update_puffs(delta)
+	if not debug_freeze_debris:
+		_update_debris(delta)
+	_aim_key()
+	_animate_all(delta)
 	if not active:
 		return
 	_spawn_timer -= delta
@@ -162,14 +211,13 @@ func _physics_process(delta: float) -> void:
 			continue
 		m.los_timer -= delta
 		if m.los_timer <= 0.0:
-			m.los_timer = 0.2
+			m.los_timer = Pace.ENEMY_LOS_EVERY
 			m.los = has_los(m.center(), target_center())
 		Behaviors.update(self, m, delta, _t)
-		m.velocity = (m.velocity + m.knock) * time_scale
+		m.velocity = (m.velocity + m.knock) * time_scale * m.slow
 		m.knock = m.knock.move_toward(Vector3.ZERO, delta * 30.0)
 		m.velocity.y = 0.0
 		m.move_and_slide()
-		_animate(m, delta)
 		var to: Vector3 = _player.global_position - m.global_position
 		to.y = 0.0
 		if m.damage > 0 and to.length() < 1.0 + 0.3 * m.scale_f:
@@ -177,13 +225,40 @@ func _physics_process(delta: float) -> void:
 	_update_rings(delta)
 
 
+## Visual-only per-frame pose of every mob, from _process (any refresh rate, runs while inactive).
+## Hidden mobs and mobs farther than MobBody.ANIM_RANGE from the camera are skipped.
+func _animate_all(delta: float) -> void:
+	if debug_hold_pose or enemies.is_empty():
+		return
+	var dt := delta * time_scale
+	_vt += dt
+	var cam := get_viewport().get_camera_3d()
+	var cpos := cam.global_position if cam != null else Vector3.ZERO
+	var far2 := MobBody.ANIM_RANGE * MobBody.ANIM_RANGE
+	for e in enemies:
+		var m := e as Mob
+		if not is_instance_valid(m) or not m.visible:
+			continue
+		if m.flash > 0.0:
+			m.flash -= dt
+		var idle := m.flash <= 0.0 and m.body.is_settled()
+		if cam != null and idle and m.global_position.distance_squared_to(cpos) > far2:
+			continue
+		m.body.animate(dt, _vt, m.phase, m.flash > 0.04, _face_yaw(m))
+
+
 func _animate(m: Mob, delta: float) -> void:
-	m.sprite.position.y = m.base_y + absf(sin(_t * 8.0 + m.phase)) * 0.15 * m.scale_f
 	if m.flash > 0.0:
 		m.flash -= delta
-		m.sprite.modulate = Color(3, 3, 3) if m.flash > 0.04 else Color.WHITE
-	else:
-		m.sprite.modulate = Color.WHITE
+	m.body.animate(delta, _t, m.phase, m.flash > 0.04, _face_yaw(m))
+
+
+## Yaw that points a body's -Z face at what it is chasing.
+func _face_yaw(m: Mob) -> float:
+	var to := target_pos() - m.global_position if _player != null else Vector3.FORWARD
+	if Vector2(to.x, to.z).length() < 0.01:
+		return m.body.visual.rotation.y
+	return atan2(-to.x, -to.z)
 
 
 ## Physics ray against the level (layer 1), ignoring the player.
@@ -223,14 +298,15 @@ func pick(origin: Vector3, dir: Vector3, max_dist: float, out_t: Array = []) -> 
 
 
 ## The single damage entry point (guns, melee, later weapons). A scribe shield eats one hit.
-func apply_damage(enemy: Node, amount: int, source_pos: Vector3) -> void:
+## `pierce` (VOID DoT) ignores a mob's shield.
+func apply_damage(enemy: Node, amount: int, source_pos: Vector3, pierce := false) -> void:
 	var m := enemy as Mob
 	if m == null or not is_instance_valid(m) or m.hp <= 0 or amount <= 0:
 		return
 	var push := m.global_position - source_pos
 	push.y = 0.0
 	push = push.normalized() if push.length() > 0.001 else Vector3.ZERO
-	if m.shielded:
+	if m.shielded and not pierce:
 		set_shield(m, false)
 		puff(m.center(), NeonPalette.CYAN)
 		m.knock = push * 2.0
@@ -238,6 +314,7 @@ func apply_damage(enemy: Node, amount: int, source_pos: Vector3) -> void:
 	m.hp -= amount
 	m.flash = 0.08
 	m.knock = push * (6.0 / m.scale_f)
+	m.body.hit()
 	_update_pips(m)
 	if m.hp <= 0:
 		_kill(m, push)
@@ -259,22 +336,28 @@ func _kill(m: Mob, push: Vector3) -> void:
 				p = m.global_position
 			_make_mob(spec, p, false)
 		puff(pos, m.color)
+	_shatter(m)
 	m.queue_free()
 	killed.emit(pos, m.color, m.points, m.family)
 
 
 func clear_all() -> void:
+	debug_freeze_debris = false
+	debug_hold_pose = false
 	for e in enemies:
 		e.queue_free()
 	enemies.clear()
 	for r in _rings:
 		(r["node"] as Node).queue_free()
 	_rings.clear()
+	for d in _debris:
+		(d["node"] as Node).queue_free()
+	_debris.clear()
 
 
 func set_shield(m: Mob, on: bool) -> void:
 	m.shielded = on
-	m.outline.visible = on
+	m.body.set_shield(on)
 
 
 func _spawn() -> void:
@@ -322,13 +405,12 @@ func _make_mob(spec: Dictionary, pos: Vector3, quota: bool) -> Mob:
 	m.quota = quota
 	m.phase = _rng.randf() * TAU
 	m.side = randf_side()
-	m.timer = _rng.randf_range(0.6, 1.6) # stagger first actions
-	var px := PIXEL * m.scale_f * (0.8 if fam == "swarm" else 1.0)
+	m.timer = _rng.randf_range(Pace.ENEMY_FIRST_ACTION.x, Pace.ENEMY_FIRST_ACTION.y) # stagger first actions
 	var tint := m.color.darkened(0.2) if spec.get("variant", "") == "dormant" else m.color
-	var img := Art.critter_image(fam, tint, int(spec.get("sprite_seed", _rng.randi())))
-	var h := img.get_height() * px
-	m.base_y = h * 0.5 + 0.1
-	m.radius = maxf(0.35, img.get_width() * px * 0.55)
+	m.seed = int(spec.get("sprite_seed", _rng.randi()))
+	var mx := MobMesh.metrics(fam, m.scale_f)
+	m.base_y = mx["base_y"]
+	m.radius = mx["radius"]
 
 	var shape := CollisionShape3D.new()
 	var sph := SphereShape3D.new()
@@ -339,41 +421,71 @@ func _make_mob(spec: Dictionary, pos: Vector3, quota: bool) -> Mob:
 	m.collision_layer = 2 # don't block the player or each other
 	m.collision_mask = 1
 
-	m.sprite = _sprite(ImageTexture.create_from_image(img), px)
-	m.sprite.position.y = m.base_y
-	m.add_child(m.sprite)
-	m.outline = _sprite(ImageTexture.create_from_image(Art.outline_image(img, NeonPalette.CYAN)), px)
-	m.outline.visible = false
-	m.sprite.add_child(m.outline)
-	m.pips = _sprite(null, 0.045)
-	m.pips.position.y = m.base_y + h * 0.5 + 0.25
-	m.pips.visible = false
-	m.add_child(m.pips)
+	m.body = MobBody.new()
+	m.body.build(fam, tint, m.seed, m.scale_f, _low())
+	m.add_child(m.body)
 
 	add_child(m)
 	m.global_position = pos
+	m.body.animate(0.0, _vt, m.phase, false, _face_yaw(m))
 	enemies.append(m)
 	return m
 
 
+## Health plate: hidden until the first hit, then one pip per HP chunk.
 func _update_pips(m: Mob) -> void:
-	if m.hp >= m.max_hp or m.hp <= 0:
-		m.pips.visible = false
-		return
 	var n := B.pip_count(m.max_hp)
-	m.pips.texture = ImageTexture.create_from_image(Art.pip_image(B.pip_fill(m.hp, m.max_hp, n), n, m.color))
-	m.pips.visible = true
+	m.body.set_health(m.hp, m.max_hp, n, B.pip_fill(m.hp, m.max_hp, n))
 
 
-static func _sprite(tex: Texture2D, px: float) -> Sprite3D:
-	var spr := Sprite3D.new()
-	spr.texture = tex
-	spr.pixel_size = px
-	spr.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	spr.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	spr.shaded = false
-	spr.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
-	return spr
+## Death shatter: a few cubes in the mob's colors pop out, fall, spin and shrink within
+## DEBRIS_LIFE, then are freed. Capped at MAX_DEBRIS (oldest go first).
+func _shatter(m: Mob) -> void:
+	var n := DEBRIS_PER_MOB_LOW if _low() else DEBRIS_PER_MOB
+	var center := m.center()
+	var size_m := float(MobMesh.metrics(m.family, m.scale_f)["height"])
+	for piece in MobMesh.shatter_pieces(n, m.seed + kills, size_m):
+		while _debris.size() >= MAX_DEBRIS:
+			(_debris[0]["node"] as Node).queue_free()
+			_debris.remove_at(0)
+		var mi := MeshInstance3D.new()
+		mi.mesh = MobBody.debris_mesh()
+		mi.material_override = MobBody.debris_material(m.body.slot_color(piece["slot"]))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.layers = 1 | MobBody.MOB_LAYER
+		var sz: float = piece["size"]
+		mi.scale = Vector3.ONE * sz
+		add_child(mi)
+		mi.global_position = center + piece["offset"]
+		_debris.append({"node": mi, "vel": piece["vel"], "spin": piece["spin"], "life": DEBRIS_LIFE, "size": sz})
+
+
+func _update_debris(delta: float) -> void:
+	var i := 0
+	while i < _debris.size():
+		var d := _debris[i]
+		d["life"] = float(d["life"]) - delta
+		var mi: MeshInstance3D = d["node"]
+		if float(d["life"]) <= 0.0:
+			mi.queue_free()
+			_debris.remove_at(i)
+			continue
+		var v: Vector3 = d["vel"]
+		v.y -= 18.0 * delta
+		d["vel"] = v
+		var p := mi.global_position + v * delta
+		if p.y < 0.05 + float(d["size"]) * 0.5: # land and skid
+			p.y = 0.05 + float(d["size"]) * 0.5
+			d["vel"] = Vector3(v.x * 0.6, absf(v.y) * 0.25, v.z * 0.6)
+		mi.global_position = p
+		mi.rotation += (d["spin"] as Vector3) * delta
+		var k := clampf(float(d["life"]) / DEBRIS_LIFE, 0.0, 1.0)
+		mi.scale = Vector3.ONE * float(d["size"]) * (0.25 + 0.75 * k)
+		i += 1
+
+
+func debris_count() -> int:
+	return _debris.size()
 
 
 # ---------------------------------------------------------------- effects
@@ -485,6 +597,9 @@ func debug_spawn_families(origin: Vector3, forward: Vector3) -> Array:
 	# The hoarder took hits (health pips); the scribe shields its neighbours.
 	apply_damage(out[6], 3, origin)
 	Behaviors.shield_allies(self, out[3])
+	for m in out:
+		(m as Mob).flash = 0.0
+	debug_pose(0.0)
 	if projectiles:
 		var sc: Mob = out[2]
 		var from := sc.center()
@@ -492,3 +607,59 @@ func debug_spawn_families(origin: Vector3, forward: Vector3) -> Array:
 		projectiles.fire(from + dir * 1.4, dir, 9.0, sc.damage, sc.color)
 	emit_ring(out[5], 1.6)
 	return out
+
+
+## Perf shot helper: n enemies (families cycling) in a grid in front of `origin`.
+func debug_spawn_crowd(origin: Vector3, forward: Vector3, n := 30) -> Array:
+	clear_all()
+	var f := Vector3(forward.x, 0, forward.z).normalized()
+	var r := Vector3(-f.z, 0, f.x)
+	var out := []
+	for i in n:
+		var fam: String = MobGen.FAMILY_ORDER[i % MobGen.FAMILY_ORDER.size()]
+		var base: Dictionary = MobGen.FAMILIES[fam]
+		var spec := {"family": fam, "hp": base["hp"], "speed": base["speed"], "damage": base["damage"],
+			"points": base["points"], "color": base["color"], "scale": 1.0,
+			"variant": "normal", "sprite_seed": hash([fam, i])}
+		var p := origin + f * (2.6 + floorf(i / 6.0) * 1.4) + r * ((i % 6) - 2.5) * 1.3
+		p.y = 0.05
+		out.append(_make_mob(spec, p, false))
+	return out
+
+
+## Close-up shot: one mob of a family 2.4 m in front of `origin`, a little hurt (health plate) with
+## the time picked so the family's signature move is mid-pose (lid open, quill up, halves split).
+func debug_spawn_closeup(fam: String, origin: Vector3, forward: Vector3) -> Node3D:
+	clear_all()
+	var f := Vector3(forward.x, 0, forward.z).normalized()
+	var base: Dictionary = MobGen.FAMILIES[fam]
+	var spec := {"family": fam, "hp": maxi(4, int(base["hp"])), "speed": base["speed"], "damage": base["damage"],
+		"points": base["points"], "color": base["color"], "scale": 1.0,
+		"variant": "normal", "sprite_seed": hash([fam, 7])}
+	var p := origin + f * float({"swarm": 1.9, "hoarder": 3.1}.get(fam, 2.4))
+	p.y = 0.05
+	var m := _make_mob(spec, p, false)
+	m.phase = 0.0
+	m.hp -= 1
+	_update_pips(m)
+	m.flash = 0.0
+	_t = {"hoarder": 0.55, "glitch": 0.12, "scribe": 0.3}.get(fam, 0.2)
+	return m
+
+
+## Shots: runs the per-frame visual animation without moving anyone.
+func debug_pose(delta: float) -> void:
+	debug_hold_pose = true
+	_t += delta
+	_vt = _t
+	for e in enemies:
+		_animate(e as Mob, delta)
+
+
+## Shots: kill every mob in `list` at once (more cubes than MAX_DEBRIS, so the cap is exercised),
+## advance the shatter by `t` seconds, then hold it there for the capture.
+func debug_shatter(list: Array, t: float) -> void:
+	for m in list:
+		apply_damage(m, 9999, (m as Mob).global_position + Vector3(0, 0, 1))
+	_update_debris(t)
+	debug_freeze_debris = true

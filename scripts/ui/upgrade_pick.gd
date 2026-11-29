@@ -1,23 +1,28 @@
 extends Control
 ## Card pick screen (UI kit): choose 1 of N upgrade cards. Each card shows a kind badge (ITEM / CHARM /
-## ABILITY), icon, name and ONE short line. Mouse, keyboard (arrows + Enter, or keys 1-3) or gamepad (d-pad + A, B = back / skip).
-## When the new card needs a slot (4th charm, 3rd ability) a second step asks what to replace.
+## ABILITY), icon, name and ONE short line. The border and icon frame show the rarity colour, with a small
+## tag (COMMON / UNCOMMON / LEGENDARY / VOID). Mouse, keyboard (arrows + Enter, or keys 1-3) or gamepad
+## (d-pad + A, B = back / skip). When the new card needs room (charm notches full, ability slot taken) a second
+## step asks what to replace: one ability, or any charms to drop until the new one fits the 6 notches.
 ##   setup(title, offers, reroll_fn, rerolls, can_skip)  then await `finished(id, replace_index)`
-##   id == "" means skipped.
+##   id == "" means skipped. `drops` holds the charm ids chosen to drop (read it after `finished`).
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const UiKit := preload("res://scripts/ui/ui_kit.gd")
 const Defs := preload("res://scripts/upgrades/defs.gd")
+const ItemMath := preload("res://scripts/world/item_math.gd")
 
 signal finished(id: String, replace_index: int)
 
-const CARD_W := 264.0
-const CARD_H := 300.0
+## ~25% smaller than the first version (264x300) so the screen reads at a glance.
+const CARD_W := 200.0
+const CARD_H := 248.0
 
 var _title := ""
 var _offers: Array = []
 var _reroll_fn: Callable
 var _rerolls := 0
+var rerolls_used := 0 ## how many rerolls this screen spent (RECYCLER pays for them)
 var _can_skip := false
 var _panel_holder: CenterContainer
 var _cards: Array[Button] = []
@@ -26,6 +31,10 @@ var _in_replace := false
 var _skip_btn: Button
 var _back_btn: Button
 var _slot_badges: Array = [] ## [Label, ability slot index] on the replace step
+var drops: Array = [] ## charms picked to drop on the replace step
+var _confirm_btn: Button
+var _need_label: Label
+var _drop_cards := {} ## charm id -> its card (replace step)
 var _foot: Array[Button] = [] ## buttons under the cards (REROLL / SKIP / BACK)
 
 
@@ -63,11 +72,14 @@ func _reset_panel(accent: Color) -> VBoxContainer:
 	_skip_btn = null
 	_back_btn = null
 	_slot_badges.clear()
+	_drop_cards.clear()
+	_confirm_btn = null
+	_need_label = null
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", UiKit.panel_style(accent))
 	_panel_holder.add_child(panel)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 12)
+	box.add_theme_constant_override("separation", 8)
 	panel.add_child(box)
 	return box
 
@@ -81,11 +93,11 @@ func _centered(text: String, size: int, color: Color) -> Label:
 func _show_offers() -> void:
 	_in_replace = false
 	var box := _reset_panel(NeonPalette.YELLOW)
-	box.add_child(_centered(_title, 32, NeonPalette.YELLOW))
+	box.add_child(_centered(_title, 24, NeonPalette.YELLOW))
 	box.add_child(_centered("PICK ONE", 16, NeonPalette.VIOLET))
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 16)
+	row.add_theme_constant_override("separation", 12)
 	box.add_child(row)
 	for i in _offers.size():
 		var id: String = _offers[i]
@@ -99,13 +111,13 @@ func _show_offers() -> void:
 	box.add_child(foot)
 	if _rerolls > 0 and _reroll_fn.is_valid():
 		var rb := UiKit.button("REROLL  x%d" % _rerolls, NeonPalette.VIOLET)
-		rb.custom_minimum_size = Vector2(240, 48)
+		rb.custom_minimum_size = Vector2(180, 40)
 		rb.pressed.connect(_on_reroll)
 		foot.add_child(rb)
 		_foot.append(rb)
 	if _can_skip:
 		var sb := UiKit.button("SKIP", NeonPalette.CYAN)
-		sb.custom_minimum_size = Vector2(240, 48)
+		sb.custom_minimum_size = Vector2(180, 40)
 		sb.pressed.connect(_finish.bind("", -1))
 		foot.add_child(sb)
 		_foot.append(sb)
@@ -123,41 +135,90 @@ func _on_offer_pressed(id: String) -> void:
 
 func _on_reroll() -> void:
 	_rerolls -= 1
+	rerolls_used += 1
 	_offers = _reroll_fn.call()
 	_show_offers()
 
 
-## Step 2: the new card needs a slot. Show what is held and let the player pick one to replace.
+## Step 2: the new card needs room. Show what is held and let the player pick what to replace.
 func _show_replace(new_id: String) -> void:
 	_in_replace = true
+	new_id = Defs.canon(new_id)
+	drops = []
 	var nd: Dictionary = Defs.DEFS[new_id]
 	var is_charm: bool = nd["kind"] == "charm"
-	var box := _reset_panel(nd["color"])
-	box.add_child(_centered("REPLACE WHICH?", 32, NeonPalette.YELLOW))
+	var box := _reset_panel(Defs.rarity_color(new_id))
+	box.add_child(_centered("DROP WHICH?" if is_charm else "REPLACE WHICH?", 24, NeonPalette.YELLOW))
 	box.add_child(_centered("NEW: %s - %s" % [nd["name"], nd["line"]], 16, nd["color"]))
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 16)
+	row.add_theme_constant_override("separation", 8 if is_charm else 12)
 	box.add_child(row)
-	var held: Array = Game.loadout.charms if is_charm else Game.loadout.abilities
-	for i in held.size():
-		var hid: String = held[i]
-		if hid == "":
-			continue
-		var badge := "CHARM" if is_charm else "SLOT %s" % UiKit.prompt_key("ability_1" if i == 0 else "ability_2")
-		var card := _make_card(hid, badge)
-		if not is_charm:
-			_slot_badges.append([card.get_child(0).get_child(0), i])
-		card.pressed.connect(_finish.bind(new_id, i))
+	if is_charm:
+		_need_label = _centered("", 16, NeonPalette.CREAM)
+		box.add_child(_need_label)
+		for i in Game.loadout.charms.size():
+			var hid: String = Game.loadout.charms[i]
+			var card := _make_card(hid, "", true)
+			card.pressed.connect(_toggle_drop.bind(hid, new_id))
+			row.add_child(card)
+			_cards.append(card)
+			_drop_cards[hid] = card
+		_confirm_btn = UiKit.button("EQUIP", NeonPalette.MINT)
+		_confirm_btn.custom_minimum_size = Vector2(180, 40)
+		_confirm_btn.pressed.connect(func(): _finish(new_id, -1))
+		_refresh_drops(new_id)
+	else:
+		var slot := Defs.slot_of(new_id)
+		var hid: String = Game.loadout.abilities[slot]
+		var card := _make_card(hid, "SLOT %s" % UiKit.prompt_key("ability_%d" % (slot + 1)))
+		_slot_badges.append([card.get_child(0).get_child(0), slot])
+		card.pressed.connect(_finish.bind(new_id, slot))
 		row.add_child(card)
 		_cards.append(card)
 	var back := UiKit.button("BACK", NeonPalette.CYAN)
 	_back_btn = back
 	_relabel()
 	back.pressed.connect(_show_offers)
-	box.add_child(back)
+	var foot := HBoxContainer.new()
+	foot.alignment = BoxContainer.ALIGNMENT_CENTER
+	foot.add_theme_constant_override("separation", 16)
+	box.add_child(foot)
+	if _confirm_btn != null:
+		foot.add_child(_confirm_btn)
+		_foot.append(_confirm_btn)
+	back.custom_minimum_size = Vector2(180, 40)
+	foot.add_child(back)
 	_foot.append(back)
 	_focus_first.call_deferred()
+
+
+func _toggle_drop(hid: String, new_id: String) -> void:
+	if drops.has(hid):
+		drops.erase(hid)
+	else:
+		drops.append(hid)
+	_refresh_drops(new_id)
+
+
+## Marks the charms picked to drop and enables EQUIP once the new charm fits the notches.
+func _refresh_drops(new_id: String) -> void:
+	var lo = Game.loadout
+	var fits: bool = lo.charm_fits(new_id, drops)
+	for hid in _drop_cards:
+		var card: Button = _drop_cards[hid]
+		var on := drops.has(hid)
+		card.add_theme_stylebox_override("normal", UiKit.card_style(Color(NeonPalette.HOT_PINK, 0.35) if on else UiKit.DEEP,
+			NeonPalette.HOT_PINK if on else Defs.rarity_color(hid)))
+		var tag: Label = card.get_meta("tag")
+		tag.text = "DROP" if on else _tag_text(hid)
+	var freed := 0
+	for c in lo.charms:
+		if not drops.has(c):
+			freed += Defs.charm_cost(c)
+	_need_label.text = "USED %d/%d  NEW NEEDS %d" % [freed, lo.NOTCHES, Defs.charm_cost(new_id)]
+	_need_label.add_theme_color_override("font_color", NeonPalette.MINT if fits else NeonPalette.HOT_PINK)
+	_confirm_btn.disabled = not fits
 
 
 ## Rewrites the device-dependent prompts (SKIP / BACK badges, ability slot keys) for the current device.
@@ -167,7 +228,7 @@ func _relabel(_dev := "") -> void:
 	if _back_btn != null:
 		_back_btn.text = "BACK  %s" % UiKit.prompt_badge("ui_cancel")
 	for sb in _slot_badges:
-		(sb[0] as Label).text = "SLOT %s" % UiKit.prompt_key("ability_1" if sb[1] == 0 else "ability_2")
+		(sb[0] as Label).text = "SLOT %s" % UiKit.prompt_key("ability_%d" % (int(sb[1]) + 1))
 
 
 func _finish(id: String, replace_index: int) -> void:
@@ -228,14 +289,42 @@ func _unhandled_input(event: InputEvent) -> void:
 
 # ------------------------------------------------------------------ one card
 
-func _make_card(id: String, badge_override: String) -> Button:
+## An 8 px label (UiKit.label starts at 16).
+func _small(text: String, color: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 8)
+	l.add_theme_color_override("font_color", color)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _tag_text(id: String) -> String:
+	var d: Dictionary = Defs.DEFS[id]
+	var t := ItemMath.rarity_tag(Defs.rarity_of(id))
+	if d["kind"] == "charm":
+		t += "  %d NOTCH" % Defs.charm_cost(id)
+	return t
+
+
+func _kind_badge(id: String) -> String:
+	var d: Dictionary = Defs.DEFS[id]
+	if d["kind"] == "ability":
+		var slot := Defs.slot_of(id)
+		return "%s %s" % [Defs.SLOT_KEYS[slot], "ULTIMATE" if slot == 2 else "ABILITY"]
+	return Defs.KIND_BADGE[d["kind"]]
+
+
+func _make_card(id: String, badge_override: String, compact := false) -> Button:
 	var d: Dictionary = Defs.DEFS[id]
 	var kind: String = d["kind"]
 	var kcol: Color = Defs.KIND_COLOR[kind]
+	var rcol := Defs.rarity_color(id)
+	var w := 150.0 if compact else CARD_W
 	var b := Button.new()
-	b.custom_minimum_size = Vector2(CARD_W, CARD_H)
+	b.custom_minimum_size = Vector2(w, CARD_H)
 	b.focus_mode = Control.FOCUS_ALL
-	b.add_theme_stylebox_override("normal", UiKit.card_style(UiKit.DEEP, kcol))
+	b.add_theme_stylebox_override("normal", UiKit.card_style(UiKit.DEEP, rcol))
 	b.add_theme_stylebox_override("hover", UiKit.card_style(UiKit.PURPLE, NeonPalette.CREAM))
 	b.add_theme_stylebox_override("focus", UiKit.card_style(Color(UiKit.PURPLE, 0.55), NeonPalette.CREAM))
 	b.add_theme_stylebox_override("pressed", UiKit.card_style(NeonPalette.YELLOW, NeonPalette.CREAM))
@@ -243,26 +332,36 @@ func _make_card(id: String, badge_override: String) -> Button:
 	b.focus_entered.connect(UiKit.ui_sfx.bind("ui_hover"))
 	b.pressed.connect(UiKit.ui_sfx.bind("ui_click"))
 	var v := VBoxContainer.new()
-	v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 12)
-	v.add_theme_constant_override("separation", 6)
+	v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 10)
+	v.add_theme_constant_override("separation", 4)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(v)
-	var badge := _centered(badge_override if badge_override != "" else Defs.KIND_BADGE[kind], 16, kcol)
+	var badge := _centered(badge_override if badge_override != "" else _kind_badge(id), 16, kcol)
 	v.add_child(badge)
+	var tag := _small(_tag_text(id), rcol)
+	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(tag)
+	b.set_meta("tag", tag)
 	var icon := Control.new()
-	icon.custom_minimum_size = Vector2(0, 108)
+	icon.custom_minimum_size = Vector2(0, 72)
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var rows: Array = d["icon"]
 	var col: Color = d["color"]
 	icon.draw.connect(func():
 		var r := Rect2(Vector2.ZERO, icon.size)
-		Defs.draw_icon(icon, rows, NeonPalette.NIGHT, Rect2(r.position + Vector2(4, 4), r.size), 12.0)
-		Defs.draw_icon(icon, rows, col, r, 12.0))
+		var frame := Rect2(r.get_center() - Vector2(34, 34), Vector2(68, 68)) # rarity-colour icon frame
+		icon.draw_rect(frame, rcol, false, 2.0)
+		Defs.draw_icon(icon, rows, NeonPalette.NIGHT, Rect2(r.position + Vector2(3, 3), r.size), 8.0)
+		Defs.draw_icon(icon, rows, col, r, 8.0))
 	v.add_child(icon)
-	v.add_child(_centered(d["name"], 24, col))
-	var line := UiKit.label(d["line"], 16, NeonPalette.CREAM)
+	var nm := UiKit.label(d["name"], 16, col)
+	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nm.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	nm.custom_minimum_size = Vector2(w - 36.0, 0)
+	v.add_child(nm)
+	var line := UiKit.label(d["line"], 16, NeonPalette.CREAM) if not compact else _small(d["line"], NeonPalette.CREAM)
 	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	line.custom_minimum_size = Vector2(CARD_W - 48.0, 0)
+	line.custom_minimum_size = Vector2(w - 36.0, 0)
 	v.add_child(line)
 	return b

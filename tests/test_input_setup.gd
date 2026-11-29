@@ -45,7 +45,7 @@ func test_button_map() -> void:
 	T.ok(_has_button("weapon_next", JOY_BUTTON_DPAD_RIGHT), "next d-pad right")
 	T.ok(_has_button("weapon_prev", JOY_BUTTON_DPAD_LEFT), "prev d-pad left")
 	T.ok(_has_button("camera_toggle", JOY_BUTTON_DPAD_UP), "camera d-pad up")
-	T.ok(_has_button("camera_toggle", JOY_BUTTON_RIGHT_STICK), "camera R3")
+	T.ok(_has_button("alt_fire", JOY_BUTTON_RIGHT_STICK), "alt fire R3 (the camera keeps D-PAD UP)")
 	T.ok(_has_button("pause", JOY_BUTTON_START), "pause Start")
 	T.ok(_has_button("ui_accept", JOY_BUTTON_A), "ui_accept A")
 	T.ok(_has_button("ui_cancel", JOY_BUTTON_B), "ui_cancel B")
@@ -140,3 +140,18 @@ func test_fullscreen_mode_mapping() -> void:
 	T.ok(G.mode_is_fullscreen(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN), "exclusive fullscreen mode")
 	T.ok(not G.mode_is_fullscreen(DisplayServer.WINDOW_MODE_WINDOWED), "windowed mode")
 	T.ok(not G.mode_is_fullscreen(DisplayServer.WINDOW_MODE_MAXIMIZED), "maximized is not fullscreen")
+
+
+func test_hud_actions() -> void:
+	_reg()
+	T.ok(_has_button("hide_hud", JOY_BUTTON_BACK), "hide hud on Select/Back")
+	T.ok(_has_button("loadout", JOY_BUTTON_DPAD_DOWN), "build page on d-pad down")
+	T.eq(Inputs.label_for("hide_hud", "keyboard", false), "H", "H key")
+	T.eq(Inputs.label_for("hide_hud", "joypad", false), "SELECT", "pad select")
+	T.eq(Inputs.label_for("loadout", "keyboard", false), "TAB", "tab key")
+	T.eq(Inputs.label_for("ability_3", "keyboard", false), "R", "R slot key")
+	T.eq(Inputs.label_for("ability_3", "joypad", true), "L2", "PS L2")
+	var saved := Inputs.last_device
+	Inputs.last_device = "keyboard"
+	T.eq(UiKit.prompt_badge("hide_hud"), "[H]", "badge")
+	Inputs.last_device = saved

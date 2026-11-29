@@ -8,6 +8,9 @@ const Scanner := preload("res://scripts/world/scanner.gd")
 const Digest := preload("res://scripts/world/digest.gd")
 const Floorgen := preload("res://scripts/world/floorgen.gd")
 const Loadout := preload("res://scripts/upgrades/loadout.gd")
+const StyleRank := preload("res://scripts/world/style_rank.gd")
+const Talents := preload("res://scripts/meta/talents.gd")
+const ForgeMath := preload("res://scripts/world/forge_math.gd")
 
 const MENU_SCENE := "res://scenes/boot.tscn"
 const LOADING_SCENE := "res://scenes/loading.tscn"
@@ -28,12 +31,30 @@ var floors: Dictionary = {}
 var bible: Dictionary = {}
 var score := 0
 var best_combo := 0
+## Data shards collected this run (the HUD's diamond counter).
+var shard_count := 0
+## Run timer (seconds): starts at begin_run, runs across floors; game_world only ticks it while
+## the floor is live (not paused, not on a pick screen, not on the loading screen).
+var run_time := 0.0
+## Style rank (scripts/world/style_rank.gd): its meter and PTS carry across the run's floors.
+var style := StyleRank.new()
+## HIDE HUD toggle (H / pad Select), kept across floors.
+var hud_hidden := false
 ## Weapons (scripts/weapons.gd): owned ids and ammo/energy carry across floors, reset per run.
 var owned_weapons: Array = ["ping"]
 var weapon_ammo := {"scatter": 0.0, "pipe": 0.0, "compress": 0.0}
 var current_weapon := "ping"
 ## Items, charms, abilities and melee (scripts/upgrades/loadout.gd): reset every run like owned weapons.
 var loadout := Loadout.new()
+## Gold Scrap ($) carried this run: reset in begin_run, dropped by kills, chests and bosses, spent at the Floor Forge.
+## Always add through add_gold() so STYLE DIVIDEND applies.
+var gold := 0
+var gold_carry := 0.0 ## fractional STYLE DIVIDEND not yet paid; reset per run
+## Floor Forge upgrades bought this run: weapon id -> {alt, element, cap} (scripts/world/forge_math.gd). Reset per run.
+var forge := {}
+## The selected cosmetics for this run ({"skin", "tint", "crosshair"} ids), read from Profile at run start.
+var cosmetics := {"skin": "default", "tint": "stock", "crosshair": "cross"}
+var bits_awarded := false
 var run_seed := 0
 ## "idle" | "running" | "victory" | "defeat"
 var state := "idle"
@@ -79,12 +100,68 @@ func begin_run(path: String, scanned_tree: Dictionary) -> void:
 	floors = {}
 	score = 0
 	best_combo = 0
+	shard_count = 0
+	run_time = 0.0
+	style = StyleRank.new()
 	reset_weapons()
 	loadout = Loadout.new()
+	gold = 0
+	gold_carry = 0.0
+	forge = {}
+	bits_awarded = false
+	var prof := _profile()
+	if prof != null:
+		loadout.apply_talents(prof.effects())
+		cosmetics = prof.cosmetics()
 	state = "running"
 	last_result = {}
 	bible = default_bible()
 	add_recent(path)
+
+
+## The Profile autoload, or null outside the scene tree (unit tests), so tests never touch the real save.
+func _profile() -> Node:
+	if not is_inside_tree():
+		return null
+	return get_node_or_null("/root/Profile")
+
+
+## Records a game event with the profile (floor / boss / combo / win). Returns names of newly unlocked skins' achievements.
+func record_event(kind: String, value := 0) -> Array:
+	var prof := _profile()
+	if prof == null:
+		return []
+	return prof.record_event(kind, value)
+
+
+## Gold Scrap multiplier right now: STYLE DIVIDEND by the current style rank (1.0 without the talent).
+func gold_scrap_mult() -> float:
+	return Talents.dividend_mult(loadout.fx, style.rank_id())
+
+
+## Every Gold Scrap drop goes through here. Returns the gold actually added.
+## The STYLE DIVIDEND bonus of each coin is carried as a fraction and paid once it adds up to a whole $,
+## so 1 $ coins are not rounded away.
+func add_gold(base: int) -> int:
+	var total := base * gold_scrap_mult() + gold_carry
+	var n := int(floor(total + 0.0001))
+	gold_carry = maxf(total - float(n), 0.0)
+	gold += n
+	return n
+
+
+## The forge upgrades bought for weapon `id` ({alt, element, cap}).
+func forge_state(id: String) -> Dictionary:
+	return ForgeMath.state_of(forge, id)
+
+
+## Buys a forge offer with gold. True when it went through.
+func buy_forge(offer: Dictionary) -> bool:
+	var r := ForgeMath.buy(gold, forge, offer)
+	if r["ok"]:
+		gold = r["gold"]
+		forge = r["forge"]
+	return r["ok"]
 
 
 func reset_weapons() -> void:
@@ -156,7 +233,38 @@ func end_run(victory: bool) -> void:
 		"floor_reached": floor_index + 1,
 		"floors_total": run_length(),
 		"floor_name": floor_name(floor_index),
+		"bits": 0,
+		"unlocked": [],
 	}
+	_award_run_bits(victory)
+
+
+## Bits = score / 100 (+BITS talent), paid once per run; also records the "win" achievement.
+func _award_run_bits(victory: bool) -> void:
+	if bits_awarded:
+		return
+	bits_awarded = true
+	var bits := Talents.bits_for(score, float(loadout.fx.get("bits_mult", 1.0)))
+	last_result["bits"] = bits
+	var prof := _profile()
+	if prof == null:
+		return
+	prof.award_run(bits)
+	var got: Array = record_event("floor", floor_index + 1)
+	if victory:
+		got.append_array(record_event("win"))
+	last_result["unlocked"] = got
+
+
+func tick_run_time(delta: float) -> void:
+	if state == "running":
+		run_time += delta
+
+
+## "mm:ss.cc" (capped at 99:59.99), fixed width for the HUD timer.
+static func format_run_time(t: float) -> String:
+	var cs := clampi(int(floor(t * 100.0)), 0, 99 * 6000 + 5999)
+	return "%02d:%02d.%02d" % [floori(cs / 6000.0), floori(cs / 100.0) % 60, cs % 100]
 
 
 static func kills_needed(enemy_count: int) -> int:
@@ -280,4 +388,4 @@ func save_shot(file_name: String) -> void:
 	var img := get_viewport().get_texture().get_image()
 	var path := shots_dir.path_join(file_name)
 	img.save_png(path)
-	print("SHOT ", path)
+	print("SHOT ", path, "  fps=", Engine.get_frames_per_second())

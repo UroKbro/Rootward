@@ -5,6 +5,8 @@ extends Node3D
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const B := preload("res://scripts/world/behavior_math.gd")
+const AMath := preload("res://scripts/world/ability_math.gd")
+const IM := preload("res://scripts/world/item_math.gd")
 
 const MAX_BOLTS := 128
 const HIT_RADIUS := 0.6
@@ -13,6 +15,11 @@ const LIFETIME := 4.0
 var active := true
 ## DEFRAG slows bolts (1.0 = normal). READ-ONLY holds bolts in place for a while (see freeze_in_radius).
 var time_scale := 1.0
+## PARRY RESONATOR: a Callable(pos: Vector3) -> bool set by game_world. Called each frame for a reflected
+## bolt; returns true when it struck something (the bolt is spent and the blast happens there).
+var reflect_hit_fn: Callable
+## STASIS PRISM fields: {pos, radius, t}. Bolts inside move at 20% speed.
+var fields: Array[Dictionary] = []
 var _player: Node3D
 var _bolts: Array[Dictionary] = [] # {spr, pos, vel, damage, life, live}
 var _textures := {}
@@ -40,6 +47,7 @@ func fire(origin: Vector3, dir: Vector3, speed: float, damage: int, color: Color
 	b["damage"] = damage
 	b["life"] = LIFETIME
 	b["hold"] = 0.0
+	b["refl"] = false
 	b["live"] = true
 	return true
 
@@ -65,6 +73,43 @@ func freeze_in_radius(center: Vector3, radius: float, secs: float) -> int:
 func clear_all() -> void:
 	for b in _bolts:
 		_kill(b)
+	fields.clear()
+
+
+## STASIS PRISM: slows bolts inside a field for `secs`. At most `max_fields` at once (the oldest goes first).
+func add_field(pos: Vector3, radius: float, secs: float, max_fields := 2) -> void:
+	while fields.size() >= max_fields:
+		fields.pop_front()
+	fields.append({"pos": pos, "radius": radius, "t": secs})
+
+
+func clear_fields() -> void:
+	fields.clear()
+
+
+## PARRY RESONATOR: every enemy bolt inside the melee arc is thrown back at 3x speed toward `aim`
+## (a point, usually the nearest enemy; or straight back when `aim` is the zero vector). Returns how many.
+func reflect_in_arc(origin: Vector3, forward: Vector3, reach: float, arc_deg: float, aim: Vector3) -> int:
+	var n := 0
+	for b in _bolts:
+		if not b["live"] or b["refl"]:
+			continue
+		var p: Vector3 = b["pos"]
+		if not arc_ok(origin, forward, p, reach, arc_deg):
+			continue
+		var speed := (b["vel"] as Vector3).length() * IM.PARRY_SPEED_MULT
+		var dir: Vector3 = (aim - p).normalized() if aim != Vector3.ZERO else -(b["vel"] as Vector3).normalized()
+		b["vel"] = dir * speed
+		b["refl"] = true
+		b["life"] = LIFETIME
+		b["hold"] = 0.0
+		(b["spr"] as Sprite3D).modulate = Color.WHITE
+		n += 1
+	return n
+
+
+static func arc_ok(origin: Vector3, forward: Vector3, p: Vector3, reach: float, arc_deg: float) -> bool:
+	return AMath.arc_hit(origin, forward, p, reach, arc_deg, 0.6)
 
 
 func _free_bolt() -> Dictionary:
@@ -76,7 +121,7 @@ func _free_bolt() -> Dictionary:
 	var spr := NeonPalette.pixel_sprite(Color.WHITE, 0.04, "orb")
 	spr.visible = false
 	add_child(spr)
-	var b := {"spr": spr, "pos": Vector3.ZERO, "vel": Vector3.ZERO, "damage": 0, "life": 0.0, "hold": 0.0, "live": false}
+	var b := {"spr": spr, "pos": Vector3.ZERO, "vel": Vector3.ZERO, "damage": 0, "life": 0.0, "hold": 0.0, "live": false, "refl": false}
 	_bolts.append(b)
 	return b
 
@@ -102,6 +147,10 @@ func _physics_process(delta: float) -> void:
 	var ex: Array[RID] = []
 	if _player is CollisionObject3D:
 		ex.append((_player as CollisionObject3D).get_rid())
+	for f in fields.duplicate():
+		f["t"] = float(f["t"]) - delta
+		if float(f["t"]) <= 0.0:
+			fields.erase(f)
 	for b in _bolts:
 		if not b["live"]:
 			continue
@@ -109,19 +158,25 @@ func _physics_process(delta: float) -> void:
 			b["hold"] = float(b["hold"]) - delta
 			(b["spr"] as Sprite3D).modulate = NeonPalette.CYAN
 			continue
-		(b["spr"] as Sprite3D).modulate = Color.WHITE
 		var a: Vector3 = b["pos"]
-		var nxt: Vector3 = a + (b["vel"] as Vector3) * delta * time_scale
+		var slow := 1.0 if b["refl"] else IM.field_scale(a, fields)
+		(b["spr"] as Sprite3D).modulate = NeonPalette.CREAM if b["refl"] else (NeonPalette.CYAN if slow < 1.0 else Color.WHITE)
+		var nxt: Vector3 = a + (b["vel"] as Vector3) * delta * time_scale * slow
 		var q := PhysicsRayQueryParameters3D.create(a, nxt, 1, ex)
 		var hit := space.intersect_ray(q)
 		var end := nxt
 		if hit:
 			end = hit.position
-		if B.bolt_hits(a, end, player_center(), HIT_RADIUS):
+		if b["refl"]:
+			# A reflected bolt hurts enemies, never the player.
+			if reflect_hit_fn.is_valid() and reflect_hit_fn.call(end):
+				_kill(b)
+				continue
+		elif B.bolt_hits(a, end, player_center(), HIT_RADIUS):
 			_player.take_damage(int(b["damage"]))
 			_kill(b)
 			continue
-		b["life"] = float(b["life"]) - delta * time_scale
+		b["life"] = float(b["life"]) - delta * time_scale * slow
 		if hit or float(b["life"]) <= 0.0:
 			_kill(b)
 			continue

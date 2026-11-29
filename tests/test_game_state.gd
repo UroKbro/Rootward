@@ -237,3 +237,31 @@ func test_start_floor_applied_once() -> void:
 	g.apply_start_floor()
 	T.eq(g.floor_index, 2, "clamped to the root floor")
 	g.free()
+
+
+func test_run_timer_spans_floors_and_resets() -> void:
+	_fixture()
+	var g := _game()
+	g.start_run(ROOT)
+	T.near(g.run_time, 0.0, 0.0001, "timer starts at 0")
+	g.tick_run_time(1.5)
+	g.advance_floor()
+	g.tick_run_time(2.25)
+	T.near(g.run_time, 3.75, 0.0001, "keeps running across floors")
+	g.style.add_event("kill", "ping")
+	g.shard_count = 5
+	g.retry_run()
+	T.near(g.run_time, 0.0, 0.0001, "new run resets the timer")
+	T.eq(g.shard_count, 0, "shard count resets")
+	T.eq(g.style.total, 0, "style resets")
+	g.end_run(false)
+	g.tick_run_time(5.0)
+	T.near(g.run_time, 0.0, 0.0001, "stopped once the run ended")
+	g.free()
+
+
+func test_format_run_time() -> void:
+	T.eq(GameState.format_run_time(0.0), "00:00.00", "zero")
+	T.eq(GameState.format_run_time(297.57), "04:57.57", "reference time")
+	T.eq(GameState.format_run_time(61.019), "01:01.01", "centiseconds floor")
+	T.eq(GameState.format_run_time(99999.0), "99:59.99", "caps")

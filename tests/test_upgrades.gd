@@ -4,12 +4,13 @@ const T := preload("res://tests/t.gd")
 const Defs := preload("res://scripts/upgrades/defs.gd")
 const Loadout := preload("res://scripts/upgrades/loadout.gd")
 const AM := preload("res://scripts/world/ability_math.gd")
+const ItemMath := preload("res://scripts/world/item_math.gd")
 
 
 func test_defs_counts_and_lines() -> void:
-	T.eq(Defs.ITEM_IDS.size(), 8, "8 items")
-	T.eq(Defs.CHARM_IDS.size(), 8, "8 charms")
-	T.eq(Defs.ABILITY_IDS.size(), 6, "6 abilities")
+	T.eq(Defs.ITEM_IDS.size(), 13, "13 items")
+	T.eq(Defs.CHARM_IDS.size(), 12, "12 charms")
+	T.eq(Defs.ABILITY_IDS.size(), 9, "9 abilities")
 	for id in Defs.ITEM_IDS + Defs.CHARM_IDS + Defs.ABILITY_IDS:
 		var d: Dictionary = Defs.DEFS[id]
 		T.ok(String(d["line"]).length() > 0 and String(d["line"]).length() <= 34, "%s line is one short line" % id)
@@ -19,7 +20,10 @@ func test_defs_counts_and_lines() -> void:
 		T.eq(Defs.kind_of(id), d["kind"], "%s kind" % id)
 	for id in Defs.ABILITY_IDS:
 		var cd := Defs.ability_cooldown(id)
-		T.ok(cd >= 8.0 and cd <= 20.0, "%s cooldown 8-20 s" % id)
+		if Defs.slot_of(id) == 2:
+			T.ok(cd >= 40.0 and cd <= 60.0, "%s (R) cooldown 40-60 s" % id)
+		else:
+			T.ok(cd >= 8.0 and cd <= 20.0, "%s cooldown 8-20 s" % id)
 
 
 func test_item_stacking() -> void:
@@ -47,22 +51,31 @@ func test_item_stacking() -> void:
 	T.near(lo.mirror_chance(), 0.5, 0.0001, "MIRROR is capped at 50%")
 
 
-func test_charm_cap_and_swap() -> void:
+func test_charm_notches_and_swap() -> void:
 	var lo := Loadout.new()
 	T.ok(lo.equip_charm("zoom"), "1st")
 	T.ok(lo.equip_charm("echo"), "2nd")
 	T.ok(lo.equip_charm("lucky"), "3rd")
 	T.ok(not lo.equip_charm("zoom"), "no duplicates")
-	T.ok(lo.needs_replace("vampire"), "4th needs a swap")
-	T.ok(not lo.equip_charm("vampire"), "refused without a slot to replace")
-	T.eq(lo.charms.size(), 3, "still three")
-	T.ok(lo.equip_charm("vampire", 1), "swap slot 1")
-	T.eq(lo.charms, ["zoom", "vampire", "lucky"], "echo replaced")
+	T.eq(lo.notches_used(), 3, "three 1-notch charms")
+	T.ok(not lo.needs_replace("vampire"), "a 2-notch charm still fits (5/6)")
+	T.ok(lo.equip_charm("vampire"), "4th charm fits")
+	T.eq(lo.notches_used(), 5, "5 of 6")
+	T.ok(lo.needs_replace("static"), "another 2-notch charm overflows")
+	T.ok(not lo.equip_charm("static"), "refused without dropping something")
+	T.eq(lo.charms.size(), 4, "still four")
+	T.ok(not lo.equip_charm("backup", 0), "dropping one 1-notch charm is not enough for a 3-notch one (4+3)")
+	T.ok(lo.equip_charm("backup", -1, ["zoom", "echo"]), "dropping two 1-notch charms makes room for BACKUP")
+	T.eq(lo.charms, ["lucky", "vampire", "backup"], "dropped ones are gone, the new one is appended")
+	T.eq(lo.notches_used(), 6, "BACKUP fills the grid")
+	lo.charms = ["zoom", "echo", "lucky", "vampire"]
+	T.ok(lo.equip_charm("static", 3), "swap out the 2-notch VAMPIRE one for one")
+	T.eq(lo.charms, ["zoom", "echo", "lucky", "static"], "swap keeps its place")
 	T.ok(not lo.needs_replace("zoom"), "owned charm never needs a swap")
 	T.eq(lo.rerolls_per_floor(), 1, "LUCKY gives a reroll")
 	T.near(lo.projectile_mult(), 1.25, 0.0001, "ZOOM")
-	T.eq(lo.echo_every(), 0, "ECHO swapped out")
-	T.eq(lo.melee_kill_heal(), 5, "VAMPIRE")
+	T.eq(lo.echo_every(), 5, "ECHO still equipped")
+	T.eq(lo.melee_kill_heal(), 0, "VAMPIRE swapped out")
 
 
 func test_glass() -> void:
@@ -88,15 +101,38 @@ func test_backup_once() -> void:
 func test_abilities_slots() -> void:
 	var lo := Loadout.new()
 	T.ok(not lo.needs_replace("undo"), "free slot")
-	T.ok(lo.apply("undo"), "slot 1")
-	T.ok(lo.apply("fork"), "slot 2")
-	T.eq(lo.abilities, ["undo", "fork"], "slots filled in order")
-	T.ok(lo.needs_replace("defrag"), "full now")
-	T.ok(not lo.apply("defrag"), "refused without a slot")
-	T.ok(lo.apply("defrag", 0), "replace slot 0")
-	T.eq(lo.abilities, ["defrag", "fork"], "replaced")
-	T.ok(lo.apply("fork", 0), "moving an owned ability never duplicates it")
-	T.eq(lo.abilities, ["fork", ""], "no duplicate")
+	T.ok(lo.apply("undo"), "Q slot")
+	T.ok(lo.apply("mine"), "E slot")
+	T.eq(lo.abilities, ["undo", "mine", ""], "abilities go to their own slot")
+	T.ok(lo.apply("rail"), "R slot")
+	T.eq(lo.abilities, ["undo", "mine", "rail"], "all three")
+	T.ok(lo.needs_replace("symlink"), "Q is taken")
+	T.ok(lo.apply("symlink", 0), "replace Q")
+	T.eq(lo.abilities, ["symlink", "mine", "rail"], "replaced")
+	T.ok(lo.apply("readonly"), "old READ-ONLY id maps to STASIS PRISM")
+	T.eq(lo.abilities, ["symlink", "prism", "rail"], "alias resolved")
+	T.ok(lo.apply("fork"), "old FORK id maps to PHASE BLINK")
+	T.eq(lo.abilities, ["blink", "prism", "rail"], "alias resolved (Q)")
+	T.eq(Defs.canon("siphon"), "vampire", "VAMPIRIC SIPHON folds into VAMPIRE")
+	T.eq(Defs.kind_of("fork"), "ability", "kind through an alias")
+
+
+func test_arsenal_defs() -> void:
+	for id in Defs.ITEM_IDS + Defs.CHARM_IDS + Defs.ABILITY_IDS:
+		var d: Dictionary = Defs.DEFS[id]
+		T.ok(ItemMath.RARITY.has(d["rarity"]), "%s has a rarity" % id)
+	for id in Defs.CHARM_IDS:
+		var c := Defs.charm_cost(id)
+		T.ok(c >= 1 and c <= 3, "%s costs 1-3 notches" % id)
+	T.eq(Defs.charm_cost("killstreak"), 1, "KILL STREAK 1")
+	T.eq(Defs.charm_cost("glass"), 2, "GLASS 2")
+	T.eq(Defs.charm_cost("backup"), 3, "BACKUP 3")
+	T.eq(Defs.charm_cost("engine"), 3, "BLOOD ENGINE 3")
+	T.eq(Defs.charm_cost("barrel"), 1, "OVERHEATED BARREL 1")
+	T.eq(Defs.rarity_of("overdrive"), "void", "GLASS OVERDRIVE is void")
+	T.eq(Defs.rarity_of("singularity"), "legendary", "SINGULARITY CORE is legendary")
+	T.eq(Defs.slot_of("rail"), 2, "RAIL-STRIKE is an R ability")
+	T.eq(Defs.slot_of("mine"), 1, "MAG-MINE is an E ability")
 
 
 func test_offers_deterministic() -> void:
@@ -126,7 +162,10 @@ func test_offers_deterministic() -> void:
 			T.ok(id != "zoom" and id != "echo", "owned charm not offered")
 	var held := Defs.offer_abilities(c, ["undo", "fork"])
 	T.eq(held.size(), 2, "two ability cards")
-	T.ok(not held.has("undo") and not held.has("fork"), "held abilities not offered")
+	T.ok(not held.has("undo") and not held.has("blink"), "held abilities not offered (an alias counts)")
+	for i in 30:
+		for id in Defs.offer_abilities(c, [], 2, false):
+			T.ok(Defs.slot_of(id) != 2, "no R ability before the 2nd boss")
 
 
 func test_mallet_floor_is_stable() -> void:
@@ -245,3 +284,29 @@ func test_trail_and_symlink() -> void:
 	T.ok(AM.symlink_point(Vector3.ZERO, Vector3(0, 0, -1), 1.0, 18.0) == null, "wall already adjacent")
 	var p: Vector3 = AM.symlink_point(Vector3.ZERO, Vector3(0, 0, -1), 10.0, 18.0)
 	T.near(p.z, -9.1, 0.001, "stops short of the wall")
+
+
+func test_unseen_flag_for_items_chip() -> void:
+	var lo := Loadout.new()
+	T.ok(not lo.unseen, "fresh loadout has nothing new")
+	lo.apply("cache")
+	T.ok(lo.unseen, "a pick marks something new")
+	lo.unseen = false
+	lo.apply("zoom")
+	T.ok(lo.unseen, "charms count too")
+
+
+func test_unseen_only_set_when_apply_succeeds() -> void:
+	var lo := Loadout.new()
+	lo.apply("zoom")
+	lo.apply("killstreak")
+	lo.apply("glass")
+	lo.apply("echo")
+	lo.unseen = false
+	T.ok(lo.needs_replace("vampire"), "notches are full (5/6, needs 2)")
+	T.ok(not lo.apply("vampire"), "an overflowing pick without a replace index is refused")
+	T.ok(not lo.unseen, "a refused charm pick marks nothing new")
+	T.ok(not lo.apply("zoom"), "an already equipped charm is refused")
+	T.ok(not lo.unseen, "a duplicate charm marks nothing new")
+	T.ok(lo.apply("vampire", 0), "a replace index frees a notch")
+	T.ok(lo.unseen, "a successful replace marks something new")

@@ -22,6 +22,10 @@ var magnet_mult := 1.0
 var mirror_chance := 0.0
 
 var score := 0
+## Style rank score multiplier (game_world copies Game.style.score_mult() here).
+var style_mult := 1.0
+## Shards picked up (carried across floors through Game.shard_count).
+var collected_count := 0
 var combo := 0
 var best_combo := 0
 var combo_timer := 0.0
@@ -112,6 +116,7 @@ func _collect(e: Dictionary) -> void:
 	if e.get("once", false):
 		_shards.erase(e)
 		node.queue_free()
+	collected_count += 1
 	var base := BASE_POINTS * (2 if mirror_chance > 0.0 and _luck.randf() < mirror_chance else 1)
 	var points := register(node.global_position, e["color"], base, "SHARD")
 	collected.emit(node.global_position, combo, points, e["color"])
@@ -122,7 +127,7 @@ func register(pos: Vector3, color: Color, base: int, label: String) -> int:
 	combo = combo + 1 if combo_timer > 0.0 else 1
 	combo_timer = combo_window
 	best_combo = maxi(best_combo, combo)
-	var points := base * combo
+	var points := int(round(base * combo * style_mult))
 	score += points
 	_burst(pos, color)
 	_blip.pitch_scale = minf(1.0 + 0.08 * (combo - 1), 2.5)

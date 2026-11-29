@@ -5,11 +5,16 @@ extends Control
 const NeonPalette := preload("res://scripts/palette.gd")
 const UiKit := preload("res://scripts/ui/ui_kit.gd")
 const Backdrop := preload("res://scripts/ui/backdrop.gd")
+const Locker := preload("res://scripts/ui/locker.gd")
+const TalentsMenu := preload("res://scripts/ui/talents_menu.gd")
 
 var _choose: Button
 var _path_edit: LineEdit
 var _error: Label
 var _dialog: FileDialog
+var _locker_btn: Button
+var _talents_btn: Button
+var _bits_chip: HBoxContainer
 
 
 func _ready() -> void:
@@ -25,6 +30,7 @@ func _ready() -> void:
 		for i in 20:
 			await get_tree().process_frame
 		await Game.save_shot("menu.png")
+		await _shots_meta()
 		if Game.autostart_path == "":
 			get_tree().quit()
 			return
@@ -78,6 +84,25 @@ func _build() -> void:
 	go.pressed.connect(func(): _start(_path_edit.text))
 	row.add_child(go)
 
+	var meta := HBoxContainer.new()
+	meta.add_theme_constant_override("separation", 8)
+	box.add_child(meta)
+	_locker_btn = UiKit.button("LOCKER", NeonPalette.CYAN)
+	_locker_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_locker_btn.pressed.connect(func(): _open_overlay(Locker, _locker_btn))
+	meta.add_child(_locker_btn)
+	_talents_btn = UiKit.button("TALENTS", NeonPalette.YELLOW)
+	_talents_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_talents_btn.pressed.connect(func(): _open_overlay(TalentsMenu, _talents_btn))
+	meta.add_child(_talents_btn)
+	var chip_row := HBoxContainer.new()
+	chip_row.alignment = BoxContainer.ALIGNMENT_END
+	var bl := UiKit.label("BITS", 16, NeonPalette.VIOLET)
+	chip_row.add_child(bl)
+	_bits_chip = UiKit.bits_chip(Profile.bits(), 24)
+	chip_row.add_child(_bits_chip)
+	meta.add_child(chip_row)
+
 	_error = UiKit.label("", 16, NeonPalette.HOT_PINK)
 	_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_error.visible = false
@@ -102,6 +127,46 @@ func _build() -> void:
 	var privacy := UiKit.label("Read-only. Nothing leaves this computer.", 16, NeonPalette.MINT)
 	privacy.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(privacy)
+
+
+## LOCKER / TALENTS: a full-screen page over the menu; closing it returns focus to the button that opened it.
+func _open_overlay(script: Script, from: Control) -> Control:
+	var o := Control.new()
+	o.set_script(script)
+	add_child(o)
+	o.setup()
+	o.closed.connect(func():
+		o.queue_free()
+		UiKit.set_bits(_bits_chip, Profile.bits())
+		from.grab_focus())
+	return o
+
+
+## Screenshot mode: the locker (skins, crosshair tab) and the talents page, with a showcase profile.
+func _shots_meta() -> void:
+	var lk := _open_overlay(Locker, _locker_btn)
+	for i in 20:
+		await get_tree().process_frame
+	lk._show_preview("skin", "archivist")
+	for i in 10:
+		await get_tree().process_frame
+	await Game.save_shot("locker.png")
+	lk._show_tab("crosshair")
+	lk._show_preview("crosshair", "ring")
+	for i in 6:
+		await get_tree().process_frame
+	await Game.save_shot("locker_crosshair.png")
+	lk.close()
+	await get_tree().process_frame
+	var saved: Dictionary = Profile.core.talents.duplicate()
+	Profile.core.talents = {"speed": 2, "wall_kick": 1, "recycler": 1, "max_hp": 3, "bits_up": 1}
+	var tm := _open_overlay(TalentsMenu, _talents_btn)
+	for i in 10:
+		await get_tree().process_frame
+	await Game.save_shot("talents.png")
+	tm.close()
+	Profile.core.talents = saved
+	await get_tree().process_frame
 
 
 static func _recent_text(p: String) -> String:

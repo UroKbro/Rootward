@@ -22,7 +22,10 @@ const ACTIONS := {
 	"jump": {"keys": [KEY_SPACE], "pad": [JOY_BUTTON_A]},
 	"dash": {"keys": [KEY_SHIFT], "pad": [JOY_BUTTON_B, JOY_BUTTON_LEFT_STICK]},
 	"shoot": {"mouse": [MOUSE_BUTTON_LEFT], "axes": [[JOY_AXIS_TRIGGER_RIGHT, 1.0]], "dead": 0.4},
-	"melee": {"keys": [KEY_F], "mouse": [MOUSE_BUTTON_RIGHT], "pad": [JOY_BUTTON_RIGHT_SHOULDER]},
+	"melee": {"keys": [KEY_F], "pad": [JOY_BUTTON_RIGHT_SHOULDER]},
+	## Right mouse / R3: the held gun's ALT-FIRE when it has an ALT-FIRE CORE, otherwise melee (ForgeMath.secondary_route;
+	## player.gd resolves it in one place). The pad has no spare face button, so it takes R3 (the camera keeps D-PAD UP).
+	"alt_fire": {"mouse": [MOUSE_BUTTON_RIGHT], "pad": [JOY_BUTTON_RIGHT_STICK]},
 	"ability_1": {"keys": [KEY_Q], "pad": [JOY_BUTTON_LEFT_SHOULDER]},
 	"ability_2": {"keys": [KEY_E], "pad": [JOY_BUTTON_Y]},
 	"interact": {"keys": [KEY_G], "pad": [JOY_BUTTON_X]},
@@ -32,12 +35,16 @@ const ACTIONS := {
 	"weapon_2": {"keys": [KEY_2], "pad": []},
 	"weapon_3": {"keys": [KEY_3], "pad": []},
 	"weapon_4": {"keys": [KEY_4], "pad": []},
-	"camera_toggle": {"keys": [KEY_V], "pad": [JOY_BUTTON_DPAD_UP, JOY_BUTTON_RIGHT_STICK]},
+	"camera_toggle": {"keys": [KEY_V], "pad": [JOY_BUTTON_DPAD_UP]},
 	"pause": {"keys": [KEY_ESCAPE], "pad": [JOY_BUTTON_START]},
 	"pick_1": {"keys": [KEY_1], "pad": []},
 	"pick_2": {"keys": [KEY_2], "pad": []},
 	"pick_3": {"keys": [KEY_3], "pad": []},
 	"fullscreen_toggle": {"keys": [KEY_F11], "pad": []},
+	"hide_hud": {"keys": [KEY_H], "pad": [JOY_BUTTON_BACK]},
+	"loadout": {"keys": [KEY_TAB], "pad": [JOY_BUTTON_DPAD_DOWN]},
+	## Third ability slot: shown LOCKED on the HUD until Task 14 wires it.
+	"ability_3": {"keys": [KEY_R], "axes": [[JOY_AXIS_TRIGGER_LEFT, 1.0]], "dead": 0.4},
 }
 ## Actions every player-facing control needs: at least one key/mouse event AND one gamepad event.
 ## (weapon_1-4, pick_1-3 and fullscreen_toggle are keyboard shortcuts only.)
@@ -48,14 +55,17 @@ const KEY_LABEL := {
 	"move": "WASD", "look": "MOUSE", "jump": "SPACE", "dash": "SHIFT", "shoot": "CLICK", "melee": "F",
 	"ability_1": "Q", "ability_2": "E", "interact": "G", "weapon_next": "WHEEL", "weapon_prev": "WHEEL",
 	"weapon_select": "1-4", "camera_toggle": "V", "pause": "ESC", "ui_accept": "ENTER", "ui_cancel": "ESC",
-	"fullscreen_toggle": "F11",
+	"fullscreen_toggle": "F11", "hide_hud": "H", "loadout": "TAB", "ability_3": "R", "alt_fire": "R-CLICK",
+	"weapon_1": "1", "weapon_2": "2", "weapon_3": "3", "weapon_4": "4",
 }
 const PAD_LABEL := {
 	"move": "LS", "look": "RS", "jump": "A", "dash": "B", "shoot": "RT", "melee": "RB",
 	"ability_1": "LB", "ability_2": "Y", "interact": "X", "weapon_next": "D-PAD R", "weapon_prev": "D-PAD L",
-	"weapon_select": "D-PAD", "camera_toggle": "R3", "pause": "START", "ui_accept": "A", "ui_cancel": "B",
+	"weapon_select": "D-PAD", "camera_toggle": "D-PAD U", "pause": "START", "ui_accept": "A", "ui_cancel": "B",
+	"hide_hud": "SELECT", "loadout": "D-PAD D", "ability_3": "LT", "alt_fire": "R3",
 }
-const PS_LABEL := {"A": "X", "B": "O", "X": "SQ", "Y": "TRI", "RT": "R2", "RB": "R1", "LB": "L1", "START": "OPTIONS"}
+const PS_LABEL := {"A": "X", "B": "O", "X": "SQ", "Y": "TRI", "RT": "R2", "RB": "R1", "LB": "L1", "LT": "L2",
+	"START": "OPTIONS", "SELECT": "SHARE"}
 
 static var last_device := "keyboard" ## "keyboard" or "joypad"
 static var pad_ps := false ## the last-used pad is a PlayStation-style one

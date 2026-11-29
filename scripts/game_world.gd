@@ -28,10 +28,18 @@ const WeaponsScript := preload("res://scripts/weapons.gd")
 const PickupsScript := preload("res://scripts/pickups.gd")
 const AbilitiesScript := preload("res://scripts/abilities.gd")
 const UpgradePick := preload("res://scripts/ui/upgrade_pick.gd")
+const ForgeScreen := preload("res://scripts/ui/forge.gd")
+const ForgeMath := preload("res://scripts/world/forge_math.gd")
+const ElementsScript := preload("res://scripts/elements.gd")
+const Skins := preload("res://scripts/meta/skins.gd")
+const Talents := preload("res://scripts/meta/talents.gd")
 const LoadoutPage := preload("res://scripts/ui/loadout_page.gd")
 const Defs := preload("res://scripts/upgrades/defs.gd")
 const Loadout := preload("res://scripts/upgrades/loadout.gd")
 const AM := preload("res://scripts/world/ability_math.gd")
+const StyleRank := preload("res://scripts/world/style_rank.gd")
+const IM := preload("res://scripts/world/item_math.gd")
+const ArsenalScript := preload("res://scripts/arsenal.gd")
 
 const CELL := 3.0
 const WALL_H := 3.0
@@ -64,12 +72,24 @@ var projectiles: Node3D
 var weapons: Node3D
 var pickups: Node3D
 var abilities: Node3D
+var arsenal: Node3D ## coins, mines, arcs, black holes (scripts/arsenal.gd)
+var elements: Node3D ## CRYO / VOLT / VOID status effects of forged guns (scripts/elements.gd)
+var forge_screen: Control
+var gold_rng := RandomNumberGenerator.new() ## kill drops: seeded from the run seed + floor
 var pick_screen: Control
 var pick_open := false
 var _pick_pending := false ## boss died and an ability pick is still to come: the portal stays shut
 ## True while a melee swing applies damage: kills in that window score +50% and VAMPIRE heals.
 var melee_active := false
 var _dmg_carry := 0.0
+var crit_rng := RandomNumberGenerator.new() ## the run RNG for crits: seeded from the run seed + floor (tests may reseed it)
+var crit_enabled := true
+## Style rank event context: seconds since the last dash / ability use, and that ability's id.
+const DASH_KILL_WINDOW := 0.6
+const ABILITY_KILL_WINDOW := 1.5
+var _since_dash := 99.0
+var _since_ability := 99.0
+var _last_ability := ""
 var _gfx_page: Control
 var _menu_hint: Label
 var _sens_label: Label
@@ -77,6 +97,8 @@ var _rumble_btn: Button
 var _loadout_box: VBoxContainer
 var _tab_gfx: Button
 var _tab_loadout: Button
+var _tab_controls: Button
+var _controls_page: VBoxContainer
 var kit_demo: Control
 var end_screen: Control
 
@@ -145,6 +167,8 @@ func _ready() -> void:
 	_on_graphics_changed()
 	_update_objective()
 	hud.show_banner(Game.floor_name(Game.floor_index), NeonPalette.YELLOW)
+	if not _shots:
+		_unlocked_banner(Game.record_event("floor", Game.floor_index + 1))
 
 	if _shots:
 		_run_screenshots(Game.shots_dir)
@@ -427,9 +451,14 @@ func _build_enemies() -> void:
 	enemies.setup(player, open_cells, CELL, count, hash([Game.run_seed, Game.floor_index, "mobs"]), roster)
 	enemies.killed.connect(_on_enemy_killed)
 	player.died.connect(_on_player_died)
-	player.damaged.connect(func(_a):
+	player.barrier_raised.connect(func():
+		hud.show_banner("BARRIER", NeonPalette.MINT)
+		_flash = 1.0)
+	player.damaged.connect(func(a):
+		Game.style.hurt(a)
 		_flash = 0.6
 		Inputs.rumble(0.3, 0.6, 0.22))
+	player.dashed.connect(func(): _since_dash = 0.0)
 
 
 func _on_enemy_killed(pos: Vector3, col: Color, points: int, family: String) -> void:
@@ -439,10 +468,37 @@ func _on_enemy_killed(pos: Vector3, col: Color, points: int, family: String) -> 
 		points = AM.melee_points(points)
 		label = "MELEE " + label
 		player.heal(lo.melee_kill_heal())
+		if lo.drops_orbs():
+			pickups.drop_orb(pos) # VAMPIRE: a health orb
 	player.heal(lo.heal_on_kill())
+	pickups.drop_gold(pos, ForgeMath.kill_gold(gold_rng), 0.5) # Gold Scrap coin, 1-3 $
 	shards.register(pos, col, points, label)
+	_style_kill(family)
 	_flash = 1.0
 	_update_objective()
+
+
+## Feeds a kill into the style rank: what killed it (melee / ability / dash / airborne) and with what.
+func _style_kill(family: String) -> void:
+	var ability := _since_ability <= ABILITY_KILL_WINDOW and _last_ability != ""
+	var kind := StyleRank.kill_kind(melee_active, not player.is_on_floor(), _since_dash <= DASH_KILL_WINDOW, ability)
+	var source: String = weapons.current
+	var text := "%s DOWN" % family.to_upper()
+	match kind:
+		"melee_kill":
+			source = Game.loadout.melee
+			text = "%s KILL" % Defs.MELEE[source]["name"]
+		"ability_kill":
+			source = _last_ability
+			text = "%s KILL" % Defs.DEFS[source]["name"]
+		"dash_kill":
+			text = "DASH KILL"
+		"airborne_kill":
+			text = "AIRSHOT"
+	if kind == "airborne_kill":
+		player.on_airborne_kill() # PARRY VENT talent
+	Game.style.add_kill(kind, source, shards.combo, text)
+	shards.style_mult = Game.style.score_mult()
 
 
 func _build_weapons() -> void:
@@ -467,12 +523,37 @@ func _build_weapons() -> void:
 	pickups.picked.connect(_on_pickup)
 	weapons.acquired.connect(func(id: String):
 		hud.show_banner("%s ACQUIRED" % WeaponsScript.DEFS[id]["name"], WeaponsScript.DEFS[id]["color"]))
+	crit_rng.seed = hash([Game.run_seed, Game.floor_index, "crit"])
+	arsenal = Node3D.new()
+	arsenal.set_script(ArsenalScript)
+	arsenal.name = "Arsenal"
+	add_child(arsenal)
+	arsenal.setup(self, player, hash([Game.run_seed, Game.floor_index, "arsenal"]))
+	elements = Node3D.new()
+	elements.set_script(ElementsScript)
+	elements.name = "Elements"
+	add_child(elements)
+	elements.setup(self)
+	gold_rng.seed = hash([Game.run_seed, Game.floor_index, "gold"])
+	# One chest per floor (outside the boss arena), 15-30 $ when opened.
+	var chest_cells: Array[Vector2i] = []
+	for c in typed:
+		if not (is_boss_floor and boss_arena.has_point(c)):
+			chest_cells.append(c)
+	if not chest_cells.is_empty():
+		var crng := RandomNumberGenerator.new()
+		crng.seed = hash([Game.run_seed, Game.floor_index, "chest"])
+		pickups.add_chest(_cell_pos(chest_cells[crng.randi_range(0, chest_cells.size() - 1)], 0.0))
+	projectiles.reflect_hit_fn = _reflect_hit
 	abilities = Node3D.new()
 	abilities.set_script(AbilitiesScript)
 	abilities.name = "Abilities"
 	add_child(abilities)
 	abilities.setup(self, player)
 	abilities.failed.connect(func(text: String): hud.show_banner(text, NeonPalette.CYAN))
+	abilities.used.connect(func(_slot: int, id: String):
+		_since_ability = 0.0
+		_last_ability = id)
 	player.abilities = abilities
 	player.backed_up.connect(func():
 		_flash = 1.0
@@ -490,14 +571,34 @@ func _build_weapons() -> void:
 			pickups.add_melee("mallet", _cell_pos(pool[mrng.randi_range(0, pool.size() - 1)], 0.0))
 
 
+## Banner for a new achievement (and the skin it unlocks). `ids` come from Game.record_event.
+func _unlocked_banner(ids: Array) -> void:
+	for id in ids:
+		var skin: String = Skins.skin_for_achievement(id)
+		hud.show_banner("%s UNLOCKED" % (skin if skin != "" else String(Skins.ACHIEVEMENTS[id]["name"])), NeonPalette.YELLOW)
+
+
 func _on_pickup(kind: String, weapon: String, pos: Vector3) -> void:
+	if kind == "orb":
+		_flash = maxf(_flash, 0.25)
+		return
+	if kind == "chest":
+		var crng := RandomNumberGenerator.new()
+		crng.seed = hash([Game.run_seed, Game.floor_index, "chestgold"])
+		pickups.drop_gold_pile(pos, ForgeMath.chest_gold(crng))
+		Game.style.add_event("pickup", "pickup", 1, "CHEST")
+		hud.show_banner("CHEST OPENED", NeonPalette.YELLOW)
+		_flash = 0.6
+		return
 	if kind == "melee":
 		var md: Dictionary = Defs.MELEE[weapon]
 		shards.register(pos, md["color"], 100, "%s ONLINE" % md["name"])
+		Game.style.add_event("pickup", "pickup", 1, "%s ONLINE" % md["name"])
 		hud.show_banner("%s EQUIPPED" % md["name"], md["color"])
 		_flash = 0.8
 		return
 	var def: Dictionary = WeaponsScript.DEFS[weapon]
+	Game.style.add_event("pickup", "pickup", 1, "%s %s" % [def["name"], "AMMO" if kind == "ammo" else "ONLINE"])
 	if kind == "ammo":
 		shards.register(pos, def["color"], 25, "%s AMMO" % def["name"])
 		hud.show_banner("+%s AMMO" % def["name"], def["color"])
@@ -535,16 +636,56 @@ func ray_cast(origin: Vector3, dir: Vector3, max_dist := 80.0) -> Dictionary:
 
 
 ## The one damage path for every weapon, against enemies and the boss. True if it did damage.
-func apply_damage(target: Object, amount: int, source_pos: Vector3) -> bool:
+## `crit`: -1 rolls the run's crit RNG (5% for x2), 0 never crits, 1 always crits (RICOCHET COIN).
+## Every hit then feeds the item hooks: ARC-WELDER zaps and SINGULARITY CORE black holes (scripts/arsenal.gd).
+## `pierce` (VOID DoT) ignores a mob's shield.
+func apply_damage(target: Object, amount: int, source_pos: Vector3, crit := -1, pierce := false) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
-	var scaled := AM.scale_damage(amount, Game.loadout.damage_mult(), _dmg_carry) # GLASS x1.5
+	var base_amount := amount # unscaled: ARC-WELDER re-enters apply_damage, which scales once
+	var scaled := AM.scale_damage(amount, Game.loadout.damage_mult(), _dmg_carry) # GLASS, OVERDRIVE
 	_dmg_carry = scaled["carry"]
 	amount = scaled["damage"]
+	var is_crit := crit == 1
+	if crit < 0 and crit_enabled and not arsenal.chaining:
+		is_crit = IM.roll_crit(crit_rng, Game.loadout.crit_chance())
+	amount = IM.crit_damage(amount, is_crit)
+	var pos: Vector3 = (target as Node3D).call("center") if target.has_method("center") else (target as Node3D).global_position
+	var did := true
 	if target == boss:
 		Inputs.rumble(0.0, 0.25, 0.08)
-		return boss.apply_damage(amount)
-	enemies.apply_damage(target, amount, source_pos)
+		did = boss.apply_damage(amount)
+	else:
+		enemies.apply_damage(target, amount, source_pos, pierce)
+	if did:
+		if is_crit:
+			arsenal.crit_spark(pos)
+			arsenal.on_crit(pos)
+		arsenal.on_hit(target, IM.crit_damage(base_amount, is_crit))
+	return did
+
+
+## PARRY RESONATOR: a reflected bolt at `pos` struck an enemy? Then it blasts everything within 2.5 m.
+func _reflect_hit(pos: Vector3) -> bool:
+	var struck := false
+	for e in enemies.enemies:
+		var m := e as Node3D
+		if is_instance_valid(m) and m.call("center").distance_to(pos) <= 0.9 + float(m.get("radius")):
+			struck = true
+			break
+	var b: Node3D = boss
+	if not struck and b != null and is_instance_valid(b) and b.is_alive() and b.center().distance_to(pos) <= BossScript.RADIUS + 0.5:
+		struck = true
+	if not struck:
+		return false
+	arsenal.ring(pos, NeonPalette.MINT, IM.PARRY_BLAST_RADIUS, 12)
+	_flash = maxf(_flash, 0.6)
+	for e in enemies.enemies.duplicate():
+		var m := e as Node3D
+		if is_instance_valid(m) and m.call("center").distance_to(pos) <= IM.PARRY_BLAST_RADIUS:
+			apply_damage(m, IM.PARRY_BLAST_DAMAGE, pos, 0)
+	if b != null and is_instance_valid(b) and b.is_alive() and b.center().distance_to(pos) <= IM.PARRY_BLAST_RADIUS + BossScript.RADIUS:
+		apply_damage(b, IM.PARRY_BLAST_DAMAGE, pos, 0)
 	return true
 
 
@@ -597,7 +738,10 @@ func _on_boss_phase(phase: int) -> void:
 
 func _on_boss_defeated(pos: Vector3, color: Color) -> void:
 	boss_down = true
+	_unlocked_banner(Game.record_event("boss"))
 	shards.register(pos, color, 1000, "BOSS DOWN")
+	pickups.drop_gold_pile(pos, ForgeMath.BOSS_GOLD) # 50 $
+	Game.style.add_event("boss", "boss", shards.combo, "%s DOWN" % boss.boss_name)
 	# Reward: a random weapon the player still lacks; all owned -> shards.
 	var drop_rng := RandomNumberGenerator.new()
 	drop_rng.seed = hash([Game.run_seed, Game.floor_index, "bossdrop"])
@@ -645,7 +789,7 @@ func _build_ui() -> void:
 	hud.setup(player, shards, enemies)
 	hud.set_weapons(weapons)
 	hud.set_abilities(abilities)
-	hud.set_floor_label(Game.floor_label())
+	hud.set_world(self)
 	hud.snap_score()
 	shards.collected.connect(_on_shard_collected)
 
@@ -668,13 +812,19 @@ func _build_ui() -> void:
 	tabs.add_theme_constant_override("separation", 8)
 	box.add_child(tabs)
 	_tab_gfx = UiKit.button("GRAPHICS", NeonPalette.HOT_PINK)
-	_tab_gfx.custom_minimum_size = Vector2(172, 40)
+	_tab_gfx.custom_minimum_size = Vector2(160, 40)
 	_tab_gfx.pressed.connect(_show_tab.bind("graphics"))
 	tabs.add_child(_tab_gfx)
-	_tab_loadout = UiKit.button("LOADOUT", NeonPalette.HOT_PINK)
-	_tab_loadout.custom_minimum_size = Vector2(172, 40)
+	_tab_loadout = UiKit.button("BUILD", NeonPalette.HOT_PINK)
+	_tab_loadout.custom_minimum_size = Vector2(160, 40)
 	_tab_loadout.pressed.connect(_show_tab.bind("loadout"))
 	tabs.add_child(_tab_loadout)
+	_tab_controls = UiKit.button("CONTROLS", NeonPalette.HOT_PINK)
+	_tab_controls.custom_minimum_size = Vector2(160, 40)
+	_tab_controls.pressed.connect(_show_tab.bind("controls"))
+	tabs.add_child(_tab_controls)
+	for t in [_tab_gfx, _tab_loadout, _tab_controls]:
+		(t as Button).add_theme_font_size_override("font_size", 16)
 	var pbox := VBoxContainer.new()
 	pbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(pbox)
@@ -701,6 +851,10 @@ func _build_ui() -> void:
 	_loadout_box.add_theme_constant_override("separation", 2)
 	_loadout_box.visible = false
 	pbox.add_child(_loadout_box)
+	_controls_page = VBoxContainer.new()
+	_controls_page.add_theme_constant_override("separation", 8)
+	_controls_page.visible = false
+	pbox.add_child(_controls_page)
 	var resume := UiKit.button("RESUME", NeonPalette.MINT)
 	resume.name = "Resume"
 	resume.pressed.connect(_toggle_menu)
@@ -720,7 +874,7 @@ func _build_ui() -> void:
 
 ## Look sensitivity (- / +) and the rumble toggle, under the graphics presets. Saved with them.
 func _build_input_settings(page: VBoxContainer) -> void:
-	var il := UiKit.label("CONTROLS", 16, NeonPalette.VIOLET)
+	var il := UiKit.label("INPUT", 16, NeonPalette.VIOLET)
 	il.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	page.add_child(il)
 	var row := HBoxContainer.new()
@@ -790,29 +944,22 @@ func _build_kit_demo() -> Control:
 	return panel
 
 
-func _on_shard_collected(_pos: Vector3, _combo: int, _points: int, _color: Color) -> void:
+func _on_shard_collected(_pos: Vector3, combo: int, _points: int, _color: Color) -> void:
+	Game.style.add_event("shard", "shard", combo)
+	if combo >= 20:
+		_unlocked_banner(Game.record_event("combo", combo))
 	_flash = 1.0
 
 
 # ---------------------------------------------------------------- floor flow
 
+## Opens the exit once the kill quota is met (boss floors open it on the boss kill). The HUD's
+## stage panel reads kills_needed / unlocked / boss_down itself.
 func _update_objective() -> void:
-	if hud == null:
-		return
-	if is_boss_floor:
-		if unlocked:
-			hud.set_objective("EXIT OPEN  FIND THE PORTAL", NeonPalette.MINT)
-		elif boss:
-			hud.set_objective("EXIT SEALED  DESTROY %s" % boss.boss_name, NeonPalette.HOT_PINK)
-		else:
-			hud.set_objective("EXIT SEALED  FIND THE BOSS ARENA", NeonPalette.HOT_PINK)
+	if hud == null or is_boss_floor:
 		return
 	if not unlocked and enemies.quota_kills() >= kills_needed:
 		_unlock_portal()
-	if unlocked:
-		hud.set_objective("EXIT OPEN  FIND THE PORTAL", NeonPalette.MINT)
-	else:
-		hud.set_objective("PURGE %d/%d TO OPEN THE EXIT" % [enemies.quota_kills(), kills_needed], NeonPalette.CREAM)
 
 
 func _unlock_portal() -> void:
@@ -829,6 +976,8 @@ func _unlock_portal() -> void:
 func _save_run_score() -> void:
 	Game.score = shards.score
 	Game.best_combo = maxi(Game.best_combo, shards.best_combo)
+	Game.shard_count += shards.collected_count
+	shards.collected_count = 0
 
 
 func _enter_portal() -> void:
@@ -844,6 +993,8 @@ func _enter_portal() -> void:
 	if not is_boss_floor:
 		await _run_pick("floor", false)
 		await get_tree().create_timer(0.5).timeout
+	if Game.floor_index < Game.run_length() - 1:
+		await _run_forge() # the last floor ends the run, nothing to forge for
 	if Game.advance_floor():
 		Game.goto_loading()
 	else:
@@ -884,11 +1035,30 @@ func _show_end_screen(result: Dictionary) -> void:
 
 # ---------------------------------------------------------------- runtime
 
+## [TAB] BUILD runs before the GUI so Tab can't be eaten as focus-next while the menu is open:
+## it opens the pause menu on the LOADOUT page, and closes it again from there. Pad: d-pad down.
+func _input(event: InputEvent) -> void:
+	if player == null or _over or pick_open or menu == null or not event.is_action_pressed("loadout"):
+		return
+	if menu.visible and event is InputEventJoypadButton:
+		return # d-pad down navigates the open menu; the pad opens BUILD only from gameplay
+	get_viewport().set_input_as_handled()
+	if menu.visible and _loadout_box.visible:
+		_toggle_menu()
+	elif menu.visible:
+		_show_tab("loadout")
+	else:
+		_toggle_menu()
+		_show_tab("loadout")
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if player == null or _over or pick_open:
 		return
 	if event.is_action_pressed("pause") or (menu.visible and event.is_action_pressed("ui_cancel")):
 		_toggle_menu()
+	elif event.is_action_pressed("hide_hud") and not menu.visible:
+		hud.toggle_hidden()
 	elif event is InputEventMouseButton and event.pressed and not menu.visible:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -896,6 +1066,8 @@ func _unhandled_input(event: InputEvent) -> void:
 func _on_device_changed(_dev: String) -> void:
 	if menu != null and menu.visible:
 		_menu_hint.text = _menu_hint_text()
+		if _controls_page.visible:
+			_build_controls_page()
 
 
 func _menu_hint_text() -> String:
@@ -922,6 +1094,9 @@ func _set_paused(paused: bool) -> void:
 		player.swallow_until_release()
 	weapons.active = not paused
 	abilities.active = not paused
+	arsenal.active = not paused
+	pickups.active = not paused
+	elements.active = not paused
 	enemies.active = not paused
 	projectiles.active = not paused
 	_set_boss_active(not paused)
@@ -929,11 +1104,49 @@ func _set_paused(paused: bool) -> void:
 
 
 func _show_tab(tab: String) -> void:
-	var lo := tab == "loadout"
-	_gfx_page.visible = not lo
-	_loadout_box.visible = lo
-	if lo:
+	_gfx_page.visible = tab == "graphics"
+	_loadout_box.visible = tab == "loadout"
+	_controls_page.visible = tab == "controls"
+	if tab == "loadout":
+		Game.loadout.unseen = false
 		LoadoutPage.build(_loadout_box, Game.loadout)
+	elif tab == "controls":
+		_build_controls_page()
+
+
+## [label, action] rows of the CONTROLS page; badges come from UiKit.prompt_badge (follow the device).
+const CONTROL_ROWS := [
+	["MOVE", "move"], ["LOOK", "look"], ["JUMP", "jump"], ["DASH", "dash"],
+	["SHOOT", "shoot"], ["MELEE", "melee"], ["ABILITY 1", "ability_1"], ["ABILITY 2", "ability_2"], ["ALT FIRE", "alt_fire"],
+	["WEAPON", "weapon_select"], ["NEXT WEAPON", "weapon_next"], ["CAMERA", "camera_toggle"], ["INTERACT", "interact"],
+	["BUILD", "loadout"], ["HIDE HUD", "hide_hud"], ["PAUSE", "pause"], ["FULLSCREEN", "fullscreen_toggle"],
+]
+
+
+func _build_controls_page() -> void:
+	for c in _controls_page.get_children():
+		_controls_page.remove_child(c)
+		c.queue_free()
+	var head := UiKit.label("CONTROLS", 16, NeonPalette.VIOLET)
+	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_controls_page.add_child(head)
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 6)
+	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_controls_page.add_child(grid)
+	var pad := Inputs.last_device == "joypad"
+	for row in CONTROL_ROWS:
+		if pad and row[1] == "fullscreen_toggle":
+			continue
+		var b := UiKit.label(UiKit.prompt_badge(row[1]), 16, NeonPalette.YELLOW)
+		b.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		b.custom_minimum_size = Vector2(112, 0)
+		grid.add_child(b)
+		var n := UiKit.label(row[0], 16, NeonPalette.CREAM)
+		n.custom_minimum_size = Vector2(150, 0)
+		grid.add_child(n)
 
 
 # ---------------------------------------------------------------- upgrade picks
@@ -946,11 +1159,12 @@ func _make_pick_screen(kind: String, rng: RandomNumberGenerator) -> Control:
 	ui_layer.add_child(screen)
 	if kind == "ability":
 		var held: Array = lo.abilities
-		screen.setup("NEW ABILITY", Defs.offer_abilities(rng, held, 2),
-			func(): return Defs.offer_abilities(rng, held, 2), lo.rerolls_per_floor(), lo.first_free_slot() < 0)
+		var allow_r := IM.ultimates_open(Game.floor_index, Game.run_length()) # R from the 2nd boss on
+		screen.setup("NEW ABILITY", Defs.offer_abilities(rng, held, 2, allow_r),
+			func(): return Defs.offer_abilities(rng, held, 2, allow_r), lo.rerolls_per_floor() + lo.bonus_rerolls, true)
 	else:
-		screen.setup("UPGRADE", Defs.offer(rng, lo.charms, 3),
-			func(): return Defs.offer(rng, lo.charms, 3), lo.rerolls_per_floor(), false)
+		screen.setup("UPGRADE", Defs.offer(rng, lo.charms, 3, lo.items),
+			func(): return Defs.offer(rng, lo.charms, 3, lo.items), lo.rerolls_per_floor() + lo.bonus_rerolls, false)
 	return screen
 
 
@@ -963,11 +1177,13 @@ func _run_pick(kind: String, resume: bool) -> void:
 	rng.seed = hash([Game.run_seed, Game.floor_index, "pick_" + kind])
 	pick_screen = _make_pick_screen(kind, rng)
 	var res: Array = await pick_screen.finished
+	var drops: Array = pick_screen.drops.duplicate()
+	Game.loadout.consume_rerolls(int(pick_screen.rerolls_used))
 	pick_screen.queue_free()
 	pick_screen = null
 	var id: String = res[0]
 	if id != "":
-		Game.loadout.apply(id, int(res[1]))
+		Game.loadout.apply(id, int(res[1]), drops)
 		player.apply_loadout()
 		_apply_loadout_to_shards()
 		var d: Dictionary = Defs.DEFS[id]
@@ -975,6 +1191,26 @@ func _run_pick(kind: String, resume: bool) -> void:
 	pick_open = false
 	if resume:
 		_set_paused(false)
+
+
+## The FORGE screen after the pick: spend Gold Scrap on gun upgrades. Skipped (returns at once) when it would be
+## empty or useless: no gun besides PING and under 30 $, or nothing left to sell. Offers: same seed + floor, same list.
+func _run_forge() -> void:
+	var offers := ForgeMath.offers(Game.run_seed, Game.floor_index, Game.owned_weapons, Game.forge)
+	if ForgeMath.should_skip(Game.run_seed, Game.floor_index, Game.owned_weapons, Game.gold, Game.forge):
+		return
+	pick_open = true
+	menu.visible = false
+	_set_paused(true)
+	forge_screen = Control.new()
+	forge_screen.set_script(ForgeScreen)
+	ui_layer.add_child(forge_screen)
+	forge_screen.setup(offers)
+	forge_screen.bought.connect(weapons.forge_applied)
+	await forge_screen.finished
+	forge_screen.queue_free()
+	forge_screen = null
+	pick_open = false
 
 
 func _run_ability_pick() -> void:
@@ -993,6 +1229,12 @@ func _process(delta: float) -> void:
 		_start_boss()
 	if not _anim_paused:
 		_t += delta
+	if not _over and not _shots and not pick_open and not menu.visible:
+		Game.tick_run_time(delta)
+		Game.style.tick(delta)
+		_since_dash += delta
+		_since_ability += delta
+	shards.style_mult = Game.style.score_mult()
 	_animate(_t)
 	_push_lights_to_shader()
 	_flash = move_toward(_flash, 0.0, delta * 5.0)
@@ -1124,6 +1366,68 @@ func _debug_loadout() -> void:
 	_apply_loadout_to_shards()
 
 
+## Screenshot helper: a build that uses the new arsenal (stacked items of every rarity, 6 notches, Q / E / R).
+func _debug_arsenal_loadout() -> void:
+	Game.loadout = Loadout.new()
+	var lo = Game.loadout
+	for id in ["cache", "cache", "overclock", "kinetic", "kinetic", "arcwelder", "coin", "singularity", "overdrive", "magnet", "threads"]:
+		lo.add_item(id)
+	for id in ["parry", "glass", "vampire", "barrel"]:
+		lo.equip_charm(id)
+	lo.apply("blink")
+	lo.apply("prism")
+	lo.apply("rail")
+	player.apply_loadout()
+	_apply_loadout_to_shards()
+
+
+## Screenshot helper: mid-run combat state comparable to NK's v2 HUD reference (items, 4 weapons, A
+## (ANARCHIC) style rank, a chain, run timer, chip damage, a cooldown, THREADS dash pips).
+func _debug_hud_full() -> void:
+	_debug_loadout()
+	Game.loadout.add_item("threads")
+	player.apply_loadout()
+	for id in ["scatter", "pipe", "compress"]:
+		if not Game.owned_weapons.has(id):
+			Game.owned_weapons.append(id)
+	Game.weapon_ammo = {"scatter": 30.0, "pipe": 52.0, "compress": 3.0}
+	weapons.select("pipe")
+	Game.run_time = 297.57
+	Game.shard_count = 14
+	var st = Game.style
+	st.reset()
+	for i in 6:
+		st.add_kill("kill", "pipe", i + 1, "PIPE KILL")
+		st.tick(1.0)
+	st.add_kill("airborne_kill", "pipe", 7, "AIRSHOT")
+	st.tick(0.1)
+	st.add_kill("kill", "pipe", 8, "SCRIPTLING DOWN")
+	st.tick(0.1)
+	st.add_kill("dash_kill", "pipe", 9, "DASH KILL")
+	st.meter = 120.0
+	st.total = 3768
+	shards.score = 4302
+	shards.combo = 9
+	shards.combo_timer = shards.combo_window * 0.6
+	shards.style_mult = st.score_mult()
+	hud.snap_score()
+	player.health = 75.0
+	player.shield = 20.0
+	hud._vitals.ghost = 88.0
+	abilities.debug_set_cooldowns(0.0, 0.55)
+	boss_down = is_boss_floor
+	_unlock_portal()
+
+
+func _debug_hud_clear() -> void:
+	abilities.debug_clear()
+	enemies.clear_all()
+	Game.style.reset()
+	Game.reset_weapons()
+	boss_down = false
+	player.health = float(player.max_health)
+
+
 ## A plain glitch for the upgrade smoke tests.
 func _smoke_mob(pos: Vector3) -> Node3D:
 	var base: Dictionary = MobGen.FAMILIES["glitch"]
@@ -1134,6 +1438,7 @@ func _smoke_mob(pos: Vector3) -> Node3D:
 
 ## Runs melee, every ability, GLASS and a pick through the real scene code (prints SMOKE lines).
 func _smoke_upgrades() -> void:
+	crit_enabled = false # the old checks count exact damage
 	Game.loadout = Loadout.new()
 	player.apply_loadout()
 	var view := _families_view()
@@ -1171,7 +1476,7 @@ func _smoke_upgrades() -> void:
 	weapons.swing()
 	for i in 70:
 		await get_tree().physics_frame
-	print("SMOKE melee kill score +", shards.score - score0, " (expect 37 x combo) hp ", player.health, " (expect 55)")
+	print("SMOKE melee kill score +", shards.score - score0, " (expect 37 x combo) hp ", player.health, " (expect 55, +3 when the VAMPIRE orb is walked into)")
 	# GLASS: x1.5 damage over many 1-damage hits, -30 max HP.
 	Game.loadout.equip_charm("glass")
 	player.apply_loadout()
@@ -1186,7 +1491,7 @@ func _smoke_upgrades() -> void:
 	# Every ability through the real runtime.
 	var mob := _smoke_mob(player.global_position + fwd * 5.0)
 	for id in Defs.ABILITY_IDS:
-		Game.loadout.abilities = [id, ""]
+		Game.loadout.abilities = [id, "", ""]
 		abilities._cd[0] = 0.0
 		var before: Vector3 = player.global_position
 		var ok: bool = abilities.use(0)
@@ -1197,9 +1502,11 @@ func _smoke_upgrades() -> void:
 			" slow ", enemies.time_scale, " mob_moved ", snappedf(mob.global_position.distance_to(player.global_position + fwd * 5.0), 0.01))
 		player.global_position = view[0]
 	abilities.reset_effects()
+	arsenal.clear_all()
 	for i in 400:
 		await get_tree().physics_frame
 	print("SMOKE after defrag time_scale ", enemies.time_scale, " (expect 1.0)")
+	await _smoke_arsenal(view)
 	# A floor pick through the real flow: press the first card.
 	get_tree().create_timer(0.3).timeout.connect(func(): pick_screen._cards[0].pressed.emit())
 	await _run_pick("floor", true)
@@ -1213,6 +1520,514 @@ func _smoke_upgrades() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
+## Runs every item, charm and ability of the arsenal through the real scene code (prints SMOKE lines).
+func _smoke_arsenal(view: Array) -> void:
+	var fwd: Vector3 = -player.global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	var right := fwd.cross(Vector3.UP)
+	var base: Vector3 = view[0]
+	enemies.clear_all()
+	arsenal.clear_all()
+	projectiles.active = true
+	player.invuln = 0.0
+	# --- crits: forced crit doubles, a 100% crit chance rolls the run RNG, pink spark spawned
+	Game.loadout = Loadout.new()
+	player.apply_loadout()
+	var dummy := _smoke_mob(base + fwd * 6.0)
+	dummy.hp = 2000
+	apply_damage(dummy, 1, base, 1)
+	crit_enabled = true
+	crit_rng.seed = 7
+	var before_hp: int = dummy.hp
+	for i in 200:
+		apply_damage(dummy, 1, base)
+	var dealt: int = before_hp - dummy.hp
+	print("SMOKE crit forced 200 -> ", before_hp, " (expect 1998); 200 hits dealt ", dealt, " (expect ~210 = 5% crits), sparks ", arsenal.fx_count() > 0)
+	crit_enabled = false
+	# --- ARC-WELDER: chain zaps to nearby enemies for 60%
+	for i in 8:
+		Game.loadout.add_item("arcwelder")
+	var hub := _smoke_mob(base + fwd * 5.0)
+	var side: Array = []
+	for k in 4:
+		side.append(_smoke_mob(base + fwd * 5.0 + right * (1.5 + k * 0.8)))
+	hub.hp = 500
+	for m in side:
+		(m as Node3D).set("hp", 500)
+	arsenal._arc_cd = 0.0
+	for i in 60:
+		arsenal._arc_cd = 0.0
+		apply_damage(hub, 5, base)
+	var zapped := 0
+	for m in side:
+		if int(m.get("hp")) < 500:
+			zapped += 1
+	print("SMOKE arc-welder zapped ", zapped, " of 4 (expect 1-3, never all 4), fx ", arsenal.fx_count(), " <= ", arsenal.MAX_FX)
+	# GLASS x1.5 equipped: the arc is 60% of the scaled hit, scaled once (10 -> 15 on the hub, arc 6 -> 9, not 13)
+	Game.loadout.equip_charm("glass")
+	var arc_seen := 0
+	var hub_loss := 0
+	for i in 40:
+		hub.hp = 500
+		for m in side:
+			(m as Node3D).set("hp", 500)
+		arsenal._arc_cd = 0.0
+		apply_damage(hub, 10, base, 0)
+		for m in side:
+			arc_seen = maxi(arc_seen, 500 - int(m.get("hp")))
+		hub_loss = 500 - hub.hp
+		if arc_seen > 0:
+			break
+	print("SMOKE arc-welder GLASS hit ", hub_loss, " arc ", arc_seen, " (expect 15 and 9 = 0.6 x 15)")
+	Game.loadout = Loadout.new()
+	enemies.clear_all()
+	arsenal.clear_all()
+	# --- RICOCHET COIN: a swap tosses coins, a shot at one crits the nearest enemy
+	Game.loadout.add_item("coin")
+	Game.loadout.add_item("coin")
+	var foe := _smoke_mob(base + fwd * 7.0)
+	foe.hp = 100
+	arsenal.toss_coins(2)
+	print("SMOKE coins tossed ", arsenal.coin_count(), " (expect 2)")
+	for i in 12:
+		await get_tree().physics_frame
+	var cpos: Vector3 = arsenal._coins[0]["pos"]
+	var cam: Camera3D = player.camera
+	var dirc := (cpos - cam.global_position).normalized()
+	var shot: bool = arsenal.try_shoot(cam.global_position, dirc, cam.global_position.distance_to(cpos) + 1.0)
+	print("SMOKE coin shot ", shot, " foe hp 100 -> ", foe.hp, " (expect 94), coins left ", arsenal.coin_count(), " (expect 1)")
+	arsenal.toss_coins(30)
+	print("SMOKE coin cap ", arsenal.coin_count(), " <= ", arsenal.MAX_COINS)
+	arsenal.clear_all()
+	# --- PIPE, COMPRESS and melee also pop coins and detonate mines
+	enemies.clear_all()
+	var cfwd := -cam.global_transform.basis.z
+	Game.weapon_ammo["pipe"] = 50.0
+	arsenal.toss_coins(1)
+	arsenal._coins[0]["pos"] = cam.global_position + cfwd * 4.0
+	weapons._tick_pipe(true, 0.02)
+	weapons._beam_off()
+	print("SMOKE pipe beam coin popped, coins ", arsenal.coin_count(), " (expect 0)")
+	arsenal.add_mine(cam.global_position + cfwd * 4.0)
+	weapons._tick_pipe(true, 0.02)
+	weapons._beam_off()
+	print("SMOKE pipe beam mine detonated, mines ", arsenal.mine_count(), " (expect 0)")
+	arsenal.clear_all()
+	weapons._orbs.clear()
+	weapons._spawn_orb(cam.global_position + cfwd * 2.0, cfwd, 1, 0.5, 10.0)
+	arsenal.toss_coins(1)
+	arsenal._coins[0]["pos"] = cam.global_position + cfwd * 2.1
+	weapons._update_orb(weapons._orbs[0], 0.01)
+	print("SMOKE compress orb flight coin popped, coins ", arsenal.coin_count(), " (expect 0)")
+	arsenal.add_mine(cam.global_position + cfwd * 6.0)
+	weapons._explode(cam.global_position + cfwd * 4.0, 1)
+	print("SMOKE compress explosion mine detonated, mines ", arsenal.mine_count(), " (expect 0)")
+	for o in weapons._orbs:
+		(o["node"] as Node).queue_free()
+	weapons._orbs.clear()
+	arsenal.clear_all()
+	var mfwd: Vector3 = weapons._melee_forward()
+	arsenal.toss_coins(1)
+	arsenal._coins[0]["pos"] = player.global_position + Vector3(0, 1.0, 0) + mfwd * 1.5
+	arsenal.add_mine(player.global_position + Vector3(0, 1.0, 0) + mfwd * 2.0)
+	weapons._melee_hit(weapons.melee_def())
+	print("SMOKE melee swing coins ", arsenal.coin_count(), " mines ", arsenal.mine_count(), " (expect 0 and 0)")
+	arsenal.clear_all()
+	enemies.clear_all()
+	# --- SINGULARITY CORE: black holes pull and pop, capped at 3, freed afterwards
+	Game.loadout.add_item("singularity")
+	var tgt := _smoke_mob(base + fwd * 5.0 + right * 2.5)
+	tgt.hp = 100
+	var held_at: Vector3 = tgt.global_position
+	for i in 6:
+		arsenal.spawn_singularity(base + fwd * 5.0)
+	print("SMOKE black holes ", arsenal.hole_count(), " (expect 3 max)")
+	for i in 80: # physics runs at 120 Hz
+		await get_tree().physics_frame
+	print("SMOKE hole pulled mob by ", snappedf(held_at.distance_to(tgt.global_position), 0.1), " m (expect > 0.5)")
+	for i in 120:
+		await get_tree().physics_frame
+	print("SMOKE holes after pop ", arsenal.hole_count(), " (expect 0), mob hp 100 -> ", tgt.hp, " (expect < 100)")
+	arsenal.clear_all()
+	enemies.clear_all()
+	# --- KINETIC COIL, GLASS OVERDRIVE
+	Game.loadout = Loadout.new()
+	Game.loadout.add_item("kinetic")
+	Game.loadout.add_item("overdrive")
+	player.apply_loadout()
+	print("SMOKE kinetic rate air ", Game.loadout.fire_rate_now(true, false), " ground ", Game.loadout.fire_rate_now(false, false),
+		" overdrive hp ", player.max_health, " shield ", player.max_shield, " dmg x", Game.loadout.damage_mult(), " (expect 1.12 1.0 50 110 2.0)")
+	var od := _smoke_mob(base + fwd * 6.0)
+	od.hp = 50
+	apply_damage(od, 3, base)
+	print("SMOKE overdrive 3 dmg -> ", 50 - od.hp, " (expect 6)")
+	enemies.clear_all()
+	# --- VAMPIRE: melee kill drops an orb, the orb heals when the player is near
+	Game.loadout = Loadout.new()
+	player.apply_loadout()
+	Game.loadout.equip_charm("vampire")
+	Game.loadout.add_item("magnet")
+	pickups.drop_orb(base + fwd * 2.0)
+	var orbs0: int = pickups.orb_count()
+	player.health = 50.0
+	for i in 60:
+		await get_tree().process_frame
+	print("SMOKE orb dropped ", orbs0, " then collected: orbs ", pickups.orb_count(), " hp ", player.health, " (expect 1 -> 0, hp 53)")
+	for i in 20:
+		pickups.drop_orb(base + fwd * 40.0 + right * i)
+	print("SMOKE orb cap ", pickups.orb_count(), " <= ", pickups.MAX_ORBS)
+	pickups.clear_all()
+	# --- PARRY RESONATOR: a melee swing reflects an enemy bolt, refills a dash, blasts the target
+	Game.loadout = Loadout.new()
+	Game.loadout.equip_charm("parry")
+	player.apply_loadout()
+	var tank := _smoke_mob(base + fwd * 5.5)
+	tank.hp = 100
+	player._dash_charges = 0
+	var shooter := base + fwd * 1.6 + Vector3(0, 1.0, 0)
+	projectiles.fire(shooter, -fwd, 2.0, 5, NeonPalette.HOT_PINK)
+	weapons.melee_cool = 0.0
+	weapons.swing()
+	for i in 90:
+		await get_tree().physics_frame
+	print("SMOKE parry refilled dash ", player.dash_charges(), " (expect 1), target hp 100 -> ", tank.hp, " (expect < 100)")
+	projectiles.clear_all()
+	enemies.clear_all()
+	# --- STASIS PRISM: bolts inside the cube field are slowed 80%
+	var pf := base + fwd * 1.2 + Vector3(0, 1.0, 0)
+	projectiles.add_field(pf, 2.0, 5.0)
+	projectiles.fire(pf - fwd * 0.5, fwd, 6.0, 0, NeonPalette.CYAN) # inside the field
+	projectiles.fire(base + Vector3(0, 1.0, 0) - right * 8.0, -right, 6.0, 0, NeonPalette.CYAN) # control, far outside
+	var b0: Vector3 = projectiles._bolts[0]["pos"]
+	var c0: Vector3 = projectiles._bolts[1]["pos"]
+	for i in 20:
+		await get_tree().physics_frame
+	var b1: Vector3 = projectiles._bolts[0]["pos"]
+	var c1: Vector3 = projectiles._bolts[1]["pos"]
+	print("SMOKE prism bolt moved ", snappedf(b0.distance_to(b1), 0.1), " m vs ", snappedf(c0.distance_to(c1), 0.1), " m outside the field (expect ~0.2 vs ~1.0)")
+	projectiles.clear_all()
+	# --- SLAM BOOTS: a dive from the air shocks the ground and launches forward
+	Game.loadout = Loadout.new()
+	Game.loadout.equip_charm("slam")
+	var slam_mob := _smoke_mob(player.global_position + fwd * 2.0)
+	slam_mob.hp = 100
+	player.global_position = view[0] + Vector3(0, 5.0, 0)
+	player._air_top = player.global_position.y
+	player._slamming = true
+	var peak := 0.0
+	for i in 60:
+		await get_tree().physics_frame
+		peak = maxf(peak, Vector2(player.velocity.x, player.velocity.z).length())
+	print("SMOKE slam mob hp 100 -> ", slam_mob.hp, " (expect < 100), launch speed peak ", snappedf(peak, 0.1), " (expect > 8)")
+	player.global_position = view[0]
+	player.velocity = Vector3.ZERO
+	enemies.clear_all()
+	# --- BLOOD ENGINE, OVERHEATED BARREL
+	Game.loadout = Loadout.new()
+	Game.loadout.equip_charm("engine")
+	Game.loadout.equip_charm("barrel")
+	player.invuln = 0.0
+	player.take_damage(5)
+	print("SMOKE engine boost ", snappedf(player.engine_left(), 0.1), " s (expect 2.0)")
+	player.invuln = 0.0
+	weapons.give("scatter")
+	weapons.select("scatter")
+	weapons.select("ping")
+	print("SMOKE barrel freshness floor ", Game.style.freshness_floor(), " (expect 1.25)")
+	# --- RAIL-STRIKE and STIM through the real ability runtime
+	Game.loadout = Loadout.new()
+	Game.loadout.abilities = ["", "", "rail"]
+	var foe2 := _smoke_mob(base + fwd * 6.0)
+	foe2.hp = 100
+	var shock := _smoke_mob(base + fwd * 6.0 + right * 1.0)
+	shock.hp = 100
+	abilities.add_strike(base + fwd * 6.0)
+	print("SMOKE strikes ", abilities.strike_count(), " (cap ", abilities.MAX_STRIKES, ")")
+	for i in 140:
+		await get_tree().physics_frame
+	print("SMOKE rail pillar mob hp 100 -> ", foe2.hp, " (expect 85 or less), edge mob ", shock.hp)
+	for i in 240:
+		await get_tree().physics_frame
+	print("SMOKE rail shock tiles: mob hp ", foe2.hp, " (expect < 85: the tiles tick 1 dmg per 0.5 s)")
+	abilities.add_strike(base + fwd * 20.0)
+	abilities.add_strike(base + fwd * 21.0)
+	abilities.add_strike(base + fwd * 22.0)
+	print("SMOKE strikes after 3 more marks ", abilities.strike_count(), " (expect 2)")
+	for i in 600:
+		await get_tree().physics_frame
+	print("SMOKE rail tiles freed, strikes ", abilities.strike_count(), " (expect 0)")
+	Game.loadout.abilities = ["", "", "stim"]
+	player.invuln = 0.0
+	player.shield = 0.0
+	player.take_damage(30)
+	player.invuln = 0.0
+	var hp_hurt: float = player.health
+	abilities._cd[2] = 0.0
+	var stim_ok: bool = abilities.use(2)
+	print("SMOKE stim used ", stim_ok, " hp ", hp_hurt, " -> ", player.health, " (expect +30 recent damage), active ", abilities.stim_active())
+	for i in 20:
+		await get_tree().physics_frame
+	print("SMOKE stim dash charges ", player.dash_charges(), " infinite dash while active")
+	abilities.reset_effects()
+	arsenal.clear_all()
+	enemies.clear_all()
+	projectiles.active = false
+	Game.loadout = Loadout.new()
+	player.apply_loadout()
+	crit_enabled = true
+
+
+## Screenshot helpers: every gun, upgrades fitted, gold in the pocket.
+func _debug_give_all_guns() -> void:
+	for id in WeaponsScript.ORDER:
+		if not Game.owned_weapons.has(id):
+			Game.owned_weapons.append(id)
+		if id != "ping":
+			Game.weapon_ammo[id] = float(WeaponsScript.DEFS[id]["start"])
+
+
+## Screenshot helper: a late-run build with every item type, 6 notches, Q / E / R, four guns with forge upgrades.
+func _debug_build_many() -> void:
+	Game.loadout = Loadout.new()
+	var lo = Game.loadout
+	var n := 0
+	for id in Defs.ITEM_IDS:
+		lo.add_item(id)
+		if n % 3 == 0:
+			lo.add_item(id)
+		n += 1
+	for id in ["parry", "glass", "vampire", "barrel"]:
+		lo.equip_charm(id)
+	lo.apply("blink")
+	lo.apply("prism")
+	lo.apply("rail")
+	_debug_give_all_guns()
+	Game.gold = 85
+	Game.forge = {"ping": {"alt": true, "element": "volt", "cap": false},
+		"scatter": {"alt": true, "element": "", "cap": true}, "pipe": {"alt": false, "element": "cryo", "cap": false}}
+	player.apply_loadout()
+	_apply_loadout_to_shards()
+
+
+func _debug_forge_reset() -> void:
+	Game.gold = 0
+	Game.forge = {}
+	Game.reset_weapons()
+	Game.loadout = Loadout.new()
+	player.apply_loadout()
+	_apply_loadout_to_shards()
+
+
+## Four glitch mobs in a row ahead of the player (hp 60), left to right. Returns them.
+func _smoke_row(base: Vector3, fwd: Vector3, dist := 5.0, gap := 1.7) -> Array:
+	var right := fwd.cross(Vector3.UP)
+	var out := []
+	for i in 4:
+		var m := _smoke_mob(base + fwd * dist + right * ((i - 1.5) * gap))
+		m.hp = 60
+		m.max_hp = 60
+		out.append(m)
+	return out
+
+
+## Gold Scrap, the chest, the forge screen (buy / leave / skip), every alt-fire and every element, through the real
+## scene code (prints SMOKE lines). Leaves the run with no gold, no forge upgrades and PING only.
+func _smoke_forge() -> void:
+	crit_enabled = false
+	_debug_forge_reset()
+	var view := _families_view()
+	player.global_position = view[0]
+	player.look_at_point(view[1])
+	enemies.clear_all()
+	arsenal.clear_all()
+	elements.clear_all()
+	pickups.clear_all()
+	weapons.active = true
+	arsenal.active = true
+	elements.active = true
+	pickups.active = true
+	var fwd: Vector3 = -player.global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	var base: Vector3 = view[0]
+	# --- gold: a kill drops a 1-3 coin that flies to the player; the chest bursts into 15-30 $
+	var kill := _smoke_mob(base + fwd * 3.0)
+	kill.hp = 1
+	apply_damage(kill, 1, base, 0)
+	print("SMOKE gold kill dropped coins ", pickups.coin_count(), " (expect 1)")
+	for i in 90:
+		await get_tree().physics_frame
+		await get_tree().process_frame
+	print("SMOKE gold collected ", Game.gold, " (expect 1-3), coins left ", pickups.coin_count(), " (expect 0)")
+	Game.gold = 0
+	pickups.add_chest(base + fwd * 1.0)
+	print("SMOKE chest placed ", pickups.chest_count(), " (expect 1)")
+	for i in 150:
+		await get_tree().process_frame
+	print("SMOKE chest opened: chests ", pickups.chest_count(), " (expect 0) gold ", Game.gold, " (expect 15-30)")
+	Game.gold = 0
+	Game.loadout.fx["dividend"] = true
+	Game.style.meter = 99999.0
+	var d0 := Game.add_gold(10)
+	Game.loadout.fx["dividend"] = false
+	print("SMOKE style dividend paid ", d0, " for 10 (expect 10 + rank bonus, via Game.add_gold), rank ", Game.style.rank_id())
+	Game.style = StyleRank.new()
+	Game.gold = 0
+	# --- forge: skip rule, offers, buying, gating, leaving
+	await _smoke_forge_screen()
+	# --- alt-fire per gun
+	_debug_give_all_guns()
+	Game.forge = {}
+	var foes := _smoke_row(base, fwd)
+	for e in foes:
+		(e as Node3D).set("speed", 0.0)
+	weapons.select("ping")
+	weapons._cool = 0.0
+	print("SMOKE alt without core: has_alt ", weapons.has_alt(), " route ", ForgeMath.secondary_route(weapons.has_alt()), " (expect false melee)")
+	for id in WeaponsScript.ORDER:
+		Game.forge[id] = {"alt": true, "element": "", "cap": false}
+	player.look_at_point((foes[1] as Node3D).call("center"))
+	weapons.select("ping")
+	weapons._cool = 0.0
+	var f1: Node3D = foes[1]
+	var hp0: int = f1.hp
+	weapons.alt_trigger(true, 0.016)
+	for i in 30:
+		await get_tree().physics_frame
+	print("SMOKE alt ping burst dealt ", hp0 - f1.hp, " (expect 6 = 3 shots x 2), cooldown ", snappedf(weapons.cool_left(), 0.1))
+	weapons.select("scatter")
+	weapons._cool = 0.0
+	var a0: float = weapons.ammo("scatter")
+	hp0 = f1.hp
+	weapons.alt_trigger(true, 0.016)
+	print("SMOKE alt scatter slug dealt ", hp0 - f1.hp, " (expect 5) shells ", a0, " -> ", weapons.ammo("scatter"), " (expect -2)")
+	weapons.select("pipe")
+	weapons._cool = 0.0
+	var e0: float = weapons.ammo("pipe")
+	hp0 = f1.hp
+	weapons.alt_trigger(true, 0.016)
+	print("SMOKE alt pipe boomerang thrown ", weapons.boom_count(), " energy ", e0, " -> ", weapons.ammo("pipe"), " (expect -15)")
+	for i in 120:
+		await get_tree().physics_frame
+	print("SMOKE alt pipe boomerang hit ", hp0 - f1.hp, " (expect 3-6 = out and back), discs left ", weapons.boom_count(), " (expect 0)")
+	weapons.select("compress")
+	weapons._cool = 0.0
+	var c0: float = weapons.ammo("compress")
+	var orbs0: int = weapons._orbs.size()
+	weapons.alt_trigger(true, 0.016)
+	print("SMOKE alt compress split orbs ", weapons._orbs.size() - orbs0, " (expect 3) ammo ", c0, " -> ", weapons.ammo("compress"), " (expect -1)")
+	for i in 150:
+		await get_tree().physics_frame
+	var hurt := 0
+	for e in foes:
+		hurt += 60 - int((e as Node3D).get("hp"))
+	print("SMOKE alt compress orbs landed, total damage on the row ", hurt, " (expect > 6)")
+	# --- elements
+	enemies.clear_all()
+	weapons._orbs.clear()
+	Game.forge = {"ping": {"alt": false, "element": "cryo", "cap": false}}
+	var row := _smoke_row(base, fwd)
+	for e in row:
+		(e as Node3D).set("speed", 0.0)
+	var cm: Node3D = row[1]
+	var hp_c: int = cm.hp
+	for i in 3:
+		weapons._hit(cm, 1, base, "ping")
+		for k in 20:
+			await get_tree().physics_frame # past the stack gap (physics runs at 120 Hz)
+		if i == 1:
+			print("SMOKE cryo 2 stacks: slow ", cm.get("slow"), " (expect 0.6), stacks ", elements.stacks_of(cm), " (expect 2)")
+	print("SMOKE cryo shatter dealt ", hp_c - cm.hp, " (expect 3 hits + 4 shatter = 7), stacks ", elements.stacks_of(cm), " (expect 0)")
+	for i in 300:
+		await get_tree().physics_frame
+	var real_boss := boss
+	var bm: Node3D = row[2]
+	var hp_b: int = bm.hp
+	for i in 3:
+		boss = bm # stand-in for one call only (the HUD reads boss every frame)
+		elements.on_hit(bm, "cryo", 1, base)
+		boss = real_boss
+		for k in 20:
+			await get_tree().physics_frame
+	print("SMOKE cryo boss untouched: stacks ", elements.stacks_of(bm), " (expect 0) shatter damage ", hp_b - bm.hp, " (expect 0)")
+	print("SMOKE cryo chill wore off: slow ", cm.get("slow"), " (expect 1.0), chilled ", elements.chilled_count(), " (expect 0)")
+	var hubs: Array = row
+	for e in hubs:
+		(e as Node3D).set("hp", 60)
+	Game.forge = {"ping": {"alt": false, "element": "volt", "cap": false}}
+	var hub: Node3D = hubs[1]
+	var side: Node3D = hubs[2]
+	var far: Node3D = hubs[3]
+	far.global_position += fwd * 9.0
+	weapons._hit(hub, 4, base, "ping")
+	print("SMOKE volt hub ", 60 - hub.hp, " (expect 4) neighbour ", 60 - side.hp, " (expect 2, half) far ", 60 - far.hp, " (expect 0)")
+	Game.forge = {"ping": {"alt": false, "element": "void", "cap": false}}
+	var vm: Node3D = hubs[0]
+	enemies.set_shield(vm, true)
+	weapons._hit(vm, 1, base, "ping")
+	var v0: int = vm.hp
+	print("SMOKE void: shield popped by the hit itself ", not vm.shielded, " hp ", v0)
+	enemies.set_shield(vm, true)
+	for i in 420:
+		await get_tree().physics_frame
+	print("SMOKE void DoT through the shield: hp ", v0, " -> ", vm.hp, " (expect -6), shield kept ", vm.shielded, " (expect true), burning ", elements.burning_count(), " (expect 0)")
+	# --- capacity + vented swap
+	Game.forge = {"scatter": {"alt": false, "element": "", "cap": true}}
+	print("SMOKE capacity scatter cap ", weapons.cap_of("scatter"), " (expect 72) pipe ", weapons.cap_of("pipe"), " (expect 100), swap ", ForgeMath.swap_cooldown(Game.forge_state("scatter")), " (expect 0.06)")
+	enemies.clear_all()
+	arsenal.clear_all()
+	elements.clear_all()
+	weapons.debug_clear()
+	_debug_forge_reset()
+	crit_enabled = true
+
+
+## The forge screen through simulated input: skip rule, locked while a button is held, buy, too-poor, leave.
+func _smoke_forge_screen() -> void:
+	Game.owned_weapons = ["ping"]
+	Game.gold = 10
+	await _run_forge()
+	print("SMOKE forge skipped (PING only, 10 $): pick_open ", pick_open, " (expect false)")
+	_debug_give_all_guns()
+	Game.gold = 100
+	Game.forge = {}
+	var offers := ForgeMath.offers(Game.run_seed, Game.floor_index, Game.owned_weapons, Game.forge)
+	var again := ForgeMath.offers(Game.run_seed, Game.floor_index, Game.owned_weapons, Game.forge)
+	print("SMOKE forge offers ", offers.size(), " deterministic ", offers == again, " (expect 4 true)")
+	var done := []
+	_run_forge_nowait(done)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	print("SMOKE forge open: pick_open ", pick_open, " paused player input ", not player.input_enabled, " focus on first row ", get_viewport().gui_get_focus_owner() == forge_screen._rows[0])
+	await _pad_tap(JOY_BUTTON_A)
+	print("SMOKE forge release gate: A right away bought nothing, gold ", Game.gold, " (expect 100)")
+	await get_tree().create_timer(0.5).timeout
+	await _pad_tap(JOY_BUTTON_DPAD_DOWN)
+	print("SMOKE forge pad down moved focus ", get_viewport().gui_get_focus_owner() == forge_screen._rows[1])
+	await _pad_tap(JOY_BUTTON_DPAD_UP)
+	var first: Dictionary = offers[0]
+	await _pad_tap(JOY_BUTTON_A)
+	print("SMOKE forge pad A bought ", first["weapon"], " ", first["kind"], " gold ", Game.gold, " (expect ", 100 - ForgeMath.price(first["kind"]), ")")
+	await _pad_tap(JOY_BUTTON_A)
+	print("SMOKE forge second A on a bought row changes nothing, gold ", Game.gold)
+	Game.gold = 0
+	await _pad_tap(JOY_BUTTON_DPAD_DOWN)
+	await _pad_tap(JOY_BUTTON_A)
+	print("SMOKE forge too poor: nothing bought, gold ", Game.gold, " (expect 0), info '", forge_screen._info.text, "'")
+	await _pad_tap(JOY_BUTTON_B)
+	await get_tree().process_frame
+	print("SMOKE forge B leaves: done ", done.size(), " pick_open ", pick_open, " (expect 1 false)")
+	_debug_forge_reset()
+
+
+## _run_forge without blocking the caller; `done` gets an entry when it returns.
+func _run_forge_nowait(done: Array) -> void:
+	await _run_forge()
+	done.append(true)
+	_set_paused(false)
+
+
 ## One simulated gamepad tap (press + release) through the real input path.
 func _pad_tap(button: JoyButton) -> void:
 	for down in [true, false]:
@@ -1222,6 +2037,34 @@ func _pad_tap(button: JoyButton) -> void:
 		Input.parse_input_event(ev)
 		await get_tree().process_frame
 		await get_tree().process_frame
+
+
+func _key_tap(k: Key) -> void:
+	for down in [true, false]:
+		var ev := InputEventKey.new()
+		ev.physical_keycode = k
+		ev.keycode = k
+		ev.pressed = down
+		Input.parse_input_event(ev)
+		await get_tree().process_frame
+		await get_tree().process_frame
+
+
+## HIDE HUD (H) and [TAB] BUILD through simulated key presses (prints SMOKE lines).
+func _smoke_hud() -> void:
+	Inputs.last_device = "keyboard"
+	await _key_tap(KEY_H)
+	print("SMOKE hud H hides ", hud.hud_hidden, " (expect true)")
+	await _key_tap(KEY_H)
+	print("SMOKE hud H shows ", not hud.hud_hidden, " (expect true)")
+	await _key_tap(KEY_TAB)
+	print("SMOKE tab opens build ", menu.visible and _loadout_box.visible, " (expect true)")
+	await _key_tap(KEY_TAB)
+	print("SMOKE tab closes build ", not menu.visible, " (expect true)")
+	player.input_enabled = false
+	enemies.active = false
+	projectiles.active = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 ## Gamepad focus + back handling through simulated joypad events (prints SMOKE lines).
@@ -1323,6 +2166,7 @@ func _run_screenshots(_dir: String) -> void:
 		["high_spawn", "High", 0, 1.0, spawn_pos, spawn_look],
 		["combo_hud", "Medium", 6, 4.0, spawn_pos, spawn_look],
 		["third_person", "Medium", 0, 4.0, spawn_pos, spawn_look],
+		["third_person_skin", "Medium", 0, 4.0, spawn_pos, spawn_look],
 		["portal", "Medium", 0, 2.0, pv, exit_pos + Vector3(0, 1.4, 0)],
 		["theme_1", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["theme_2", "Medium", 0, 1.0, spawn_pos, spawn_look],
@@ -1330,10 +2174,25 @@ func _run_screenshots(_dir: String) -> void:
 		["ui_kit", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["pause_menu", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["families", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_crowd", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_scriptling", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_glint", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_echo", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_hoarder", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_scribe", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_swarm", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_elite", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_glitch", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["mob_shatter", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["weapons", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["melee_swing", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["melee_mallet", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["hud_slots", "Medium", 3, 1.0, spawn_pos, spawn_look],
+		["hud_full", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["hud_hidden", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["hud_full_960", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["hud_full_4x3", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["controls_page", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["loadout_tab", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["upgrade_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["replace_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
@@ -1342,6 +2201,18 @@ func _run_screenshots(_dir: String) -> void:
 		["pad_pause", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["pad_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
 		["aspect_4x3", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["rarity_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["rarity_pick_void", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["charm_drop_pick", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["loadout_arsenal", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["hud_r_slot", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["rail_strike", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["singularity", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["forge_screen", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["build_many", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["gold_chest", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["altfire", "Medium", 0, 1.0, spawn_pos, spawn_look],
+		["elements", "Medium", 0, 1.0, spawn_pos, spawn_look],
 	]
 	if is_boss_floor:
 		var bv := _boss_view()
@@ -1359,6 +2230,10 @@ func _run_screenshots(_dir: String) -> void:
 			player.invuln = 99999.0
 		if s[0] == "third_person" and not player.third_person:
 			player.toggle_view()
+		if s[0] == "third_person_skin":
+			player.set_skin("rootkit")
+			if not player.third_person:
+				player.toggle_view()
 		if s[0] == "portal":
 			if player.third_person:
 				player.toggle_view()
@@ -1370,15 +2245,19 @@ func _run_screenshots(_dir: String) -> void:
 		raycast_mat.set_shader_parameter("theme", theme)
 		kit_demo.visible = s[0] == "ui_kit"
 		Inputs.last_device = "joypad" if String(s[0]).begins_with("pad_") else "keyboard"
-		if s[0] == "aspect_4x3":
+		if s[0] == "aspect_4x3" or s[0] == "hud_full_4x3":
 			get_window().size = Vector2i(1024, 768)
 			for i in 10:
 				await get_tree().process_frame
-		menu.visible = s[0] == "pause_menu" or s[0] == "loadout_tab" or s[0] == "pad_pause" or s[0] == "aspect_4x3"
+		if s[0] == "hud_full_960":
+			get_window().size = Vector2i(960, 540)
+			for i in 10:
+				await get_tree().process_frame
+		menu.visible = s[0] in ["pause_menu", "loadout_tab", "loadout_arsenal", "pad_pause", "aspect_4x3", "controls_page", "build_many"]
 		if menu.visible:
 			_menu_hint.text = _menu_hint_text()
 		if menu.visible:
-			_show_tab("loadout" if s[0] == "loadout_tab" else "graphics")
+			_show_tab("loadout" if s[0] in ["loadout_tab", "loadout_arsenal", "build_many"] else ("controls" if s[0] == "controls_page" else "graphics"))
 		if menu.visible:
 			(menu.find_child("Resume", true, false) as Control).grab_focus()
 		if kit_demo.visible:
@@ -1398,11 +2277,16 @@ func _run_screenshots(_dir: String) -> void:
 		if s[0] == "end_screen":
 			_show_end_screen({"victory": false, "score": shards.score, "best_combo": shards.best_combo,
 				"floor_reached": Game.floor_index + 1, "floors_total": Game.run_length(),
-				"floor_name": Game.floor_name(Game.floor_index)})
+				"floor_name": Game.floor_name(Game.floor_index),
+				"bits": Talents.bits_for(shards.score), "unlocked": ["boss"]})
 		if s[0] == "melee_swing":
 			_debug_loadout()
 		if s[0] == "hud_slots":
 			abilities.debug_set_cooldowns(0.0, 0.6)
+		if s[0] == "hud_full":
+			_debug_hud_full()
+		if s[0] == "hud_hidden":
+			hud.set_hidden(true)
 		if s[0] == "upgrade_pick" or s[0] == "ability_pick" or s[0] == "replace_pick" or s[0] == "pad_pick":
 			var prng := RandomNumberGenerator.new()
 			prng.seed = hash([Game.run_seed, Game.floor_index, "shot_" + String(s[0])])
@@ -1411,14 +2295,169 @@ func _run_screenshots(_dir: String) -> void:
 			pick_screen = _make_pick_screen("ability" if s[0] in ["ability_pick", "pad_pick"] else "floor", prng)
 			if s[0] == "replace_pick":
 				pick_screen._show_replace("static")
+		if s[0] == "loadout_arsenal":
+			_debug_arsenal_loadout()
+			_show_tab("loadout")
+		if s[0] == "build_many":
+			_debug_build_many()
+			_show_tab("loadout")
+		if s[0] == "forge_screen":
+			_debug_give_all_guns()
+			Game.gold = 50
+			Game.forge = {"scatter": {"alt": true, "element": "", "cap": false}}
+			pick_screen = Control.new()
+			pick_screen.set_script(ForgeScreen)
+			ui_layer.add_child(pick_screen)
+			pick_screen.setup(ForgeMath.offers(Game.run_seed, Game.floor_index, Game.owned_weapons, Game.forge))
+		if s[0] in ["rarity_pick", "rarity_pick_void", "charm_drop_pick"]:
+			Game.loadout = Loadout.new()
+			var offers: Array = ["cache", "arcwelder", "singularity"]
+			if s[0] == "rarity_pick_void":
+				offers = ["overdrive", "engine", "rail"]
+			if s[0] == "charm_drop_pick":
+				offers = ["backup", "cache", "stim"]
+				for cid in ["zoom", "echo", "glass", "vampire"]:
+					Game.loadout.equip_charm(cid)
+			pick_screen = Control.new()
+			pick_screen.set_script(UpgradePick)
+			ui_layer.add_child(pick_screen)
+			pick_screen.setup("UPGRADE", offers, Callable(), 0, false)
+			if s[0] == "charm_drop_pick":
+				pick_screen._show_replace("backup")
+				pick_screen._toggle_drop("zoom", "backup")
+		if s[0] == "hud_r_slot":
+			_debug_arsenal_loadout()
+			abilities.debug_set_cooldowns(0.0, 0.4, 0.7)
 		_t = s[3]
 		player.global_position = s[4]
 		player.look_at_point(s[5])
+		if s[0] in ["rail_strike", "singularity"]:
+			abilities.active = true # the pause smoke left them frozen; these shots need the effects to tick
+			arsenal.active = true
+			var rview := _families_view()
+			player.global_position = rview[0]
+			player.look_at_point(rview[1])
+			enemies.clear_all()
+			var rf: Vector3 = -player.global_transform.basis.z
+			rf.y = 0.0
+			rf = rf.normalized()
+			var rr := rf.cross(Vector3.UP)
+			var rb: Vector3 = rview[0]
+			if s[0] == "rail_strike":
+				for off in [Vector3(0.6, 0, 0.4), Vector3(-1.0, 0, -0.6), Vector3(1.4, 0, -1.0), Vector3(4.5, 0, 0)]:
+					(_smoke_mob(rb + rf * 6.0 + rr * off.x + rf * off.z) as Node3D).set("hp", 500)
+				abilities.add_strike(rb + rf * 6.0)
+				abilities._strikes[0]["t"] = AM.RAIL_DELAY - 0.01 # captured just as the pillar lands
+			else:
+				arsenal.spawn_singularity(rb + rf * 5.0 + Vector3(0, 1.0, 0))
+				arsenal._holes[0]["t"] = 0.3
+				for off in [Vector3(-3.0, 0, 0), Vector3(3.2, 0, 0.4), Vector3(0.4, 0, -3.0), Vector3(-2.0, 0, 2.0)]:
+					(_smoke_mob(rb + rf * 5.0 + rr * off.x + rf * off.z) as Node3D).set("hp", 500)
+				arsenal.crit_spark(rb + rf * 5.0 + Vector3(0, 1.4, 0))
+			for i in 3: # let the effect start, then freeze it for the capture
+				await get_tree().physics_frame
+			abilities.active = false
+			arsenal.active = false
+		if s[0] in ["gold_chest", "altfire", "elements"]:
+			arsenal.active = true
+			weapons.active = true
+			elements.active = true
+			var gview := _families_view()
+			player.global_position = gview[0]
+			player.look_at_point(gview[1])
+			enemies.clear_all()
+			arsenal.clear_all()
+			var gf: Vector3 = -player.global_transform.basis.z
+			gf.y = 0.0
+			gf = gf.normalized()
+			var gr := gf.cross(Vector3.UP)
+			var gb: Vector3 = gview[0]
+			if s[0] == "gold_chest":
+				Game.gold = 37
+				pickups.add_chest(gb + gf * 3.4)
+				for off in [Vector2(-1.2, 2.2), Vector2(0.4, 1.6), Vector2(1.5, 2.6), Vector2(-0.3, 3.9), Vector2(2.3, 3.4), Vector2(-2.2, 3.3)]:
+					pickups.drop_gold(gb + gf * off.y + gr * off.x, 2)
+					pickups._items[pickups._items.size() - 1]["base"] = gb + gf * off.y + gr * off.x + Vector3(0, 0.4, 0)
+			else:
+				var row := _smoke_row(gb, gf, 6.0 if s[0] == "altfire" else 4.2, 1.9 if s[0] == "altfire" else 1.5)
+				for e in row:
+					(e as Node3D).set("hp", 500)
+				_debug_give_all_guns()
+				if s[0] == "altfire":
+					Game.forge = {}
+					for id in WeaponsScript.ORDER:
+						Game.forge[id] = {"alt": true, "element": "", "cap": false}
+					player.look_at_point((row[1] as Node3D).call("center"))
+					weapons._alt_burst()
+					weapons._alt_slug()
+					weapons._alt_boomerang()
+					weapons._alt_split()
+					for tr in weapons._tracers:
+						tr["life"] = 9.0
+					for o in weapons._orbs: # step the fresh orbs and the disc out so they read on screen
+						o["pos"] = (o["pos"] as Vector3) + (o["dir"] as Vector3) * 4.5
+						(o["node"] as Node3D).global_position = o["pos"]
+					for bm in weapons._booms:
+						bm["pos"] = (bm["pos"] as Vector3) + (bm["dir"] as Vector3) * 3.0 + gr * 1.0
+						(bm["node"] as Node3D).global_position = bm["pos"]
+				else:
+					Game.forge = {"ping": {"alt": false, "element": "cryo", "cap": false}}
+					weapons._hit(row[0], 1, gb, "ping")
+					await get_tree().physics_frame
+					weapons._hit(row[0], 1, gb, "ping")
+					Game.forge = {"ping": {"alt": false, "element": "volt", "cap": false}}
+					weapons._hit(row[1], 4, gb, "ping")
+					Game.forge = {"ping": {"alt": false, "element": "void", "cap": false}}
+					weapons._hit(row[3], 1, gb, "ping")
+					enemies.set_shield(row[2], true)
+			for i in (12 if s[0] == "elements" else 3): # let the effects start, then freeze them for the capture
+				await get_tree().physics_frame
+			arsenal.active = false
+			weapons.active = false
+			elements.active = false
+		if String(s[0]).begins_with("hud_full") or s[0] == "hud_hidden":
+			var hview := _families_view()
+			player.global_position = hview[0]
+			player.look_at_point(hview[1])
+			if s[0] == "hud_full":
+				enemies.debug_spawn_families(hview[0], hview[1] - hview[0])
+		if s[0] == "third_person_skin":
+			# Open room, body turned to a front 3/4 so the visor, head shape and backpack all show.
+			var tview := _families_view()
+			player.global_position = tview[0]
+			player.look_at_point(tview[1])
+			enemies.clear_all()
+			player.body_visual.rotation.y = 2.6
+			player.arm.collision_mask = 0 # the camera may sit behind a wall here: draw the full 3.6 m
 		if s[0] == "families":
 			var view := _families_view()
 			player.global_position = view[0]
 			player.look_at_point(view[1])
 			enemies.debug_spawn_families(view[0], view[1] - view[0])
+		if s[0] == "mob_crowd":
+			var cview := _families_view()
+			player.global_position = cview[0]
+			player.look_at_point(cview[1])
+			enemies.debug_spawn_crowd(cview[0], cview[1] - cview[0], 30)
+			# Settle the FPS average on this scene: 90 animated frames before the capture.
+			for i in 90:
+				await get_tree().process_frame
+				enemies.debug_pose(1.0 / 60.0)
+		if s[0] == "mob_shatter":
+			var sview := _families_view()
+			player.global_position = sview[0]
+			player.look_at_point(sview[1])
+			var crowd: Array = enemies.debug_spawn_crowd(sview[0], sview[1] - sview[0], 12)
+			enemies.debug_shatter(crowd, 0.12)
+			print("SHATTER debris=", enemies.debris_count(), " cap=", enemies.MAX_DEBRIS)
+		if String(s[0]).begins_with("mob_") and not s[0] in ["mob_crowd", "mob_shatter"]:
+			var zview := _families_view()
+			player.global_position = zview[0]
+			var close: Node3D = enemies.debug_spawn_closeup(String(s[0]).trim_prefix("mob_"), zview[0], zview[1] - zview[0])
+			# Aim under the body so the crosshair doesn't cover the face.
+			var zd := Vector2(close.global_position.x - zview[0].x, close.global_position.z - zview[0].z).length()
+			player.look_at_point(close.center() + Vector3(0, -0.55 * zd / 2.4, 0))
+			enemies.debug_pose(0.0)
 		if s[0] == "weapons":
 			var view := _families_view()
 			player.global_position = view[0]
@@ -1438,9 +2477,13 @@ func _run_screenshots(_dir: String) -> void:
 			enemies.debug_spawn_families(mview[0], mview[1] - mview[0])
 			Game.loadout.melee = "slice" if s[0] == "melee_swing" else "mallet"
 			weapons.debug_swing_pose(0.7 if s[0] == "melee_swing" else 0.55)
-		for i in (30 if s[0] == "third_person" else 8):
+		for i in (30 if String(s[0]).begins_with("third_person") else 8):
 			await get_tree().process_frame
 		await Game.save_shot(s[0] + ".png")
+		if s[0] == "third_person_skin":
+			player.set_skin(String(Game.cosmetics.get("skin", "default")))
+			player.body_visual.rotation.y = 0.0
+			player.arm.collision_mask = 1
 		if s[0] == "melee_swing" or s[0] == "melee_mallet":
 			weapons.debug_swing_clear()
 			enemies.clear_all()
@@ -1448,6 +2491,39 @@ func _run_screenshots(_dir: String) -> void:
 			Game.loadout.melee = "slice"
 		if s[0] == "hud_slots":
 			abilities.debug_clear()
+		if s[0] == "hud_r_slot":
+			abilities.debug_clear()
+		if s[0] in ["rail_strike", "singularity"]:
+			abilities.active = false
+			arsenal.active = false
+			abilities.reset_effects()
+			arsenal.clear_all()
+			enemies.clear_all()
+		if s[0] in ["forge_screen", "build_many", "gold_chest", "altfire", "elements"]:
+			arsenal.clear_all()
+			elements.clear_all()
+			pickups.clear_all()
+			enemies.clear_all()
+			weapons.debug_clear()
+			weapons.active = true
+			_debug_forge_reset()
+		if s[0] == "elements":
+			await _smoke_forge()
+		if s[0] in ["loadout_arsenal", "hud_r_slot", "charm_drop_pick", "rarity_pick", "rarity_pick_void"]:
+			Game.loadout = Loadout.new()
+			player.apply_loadout()
+			_apply_loadout_to_shards()
+		if s[0] == "hud_hidden":
+			hud.set_hidden(false)
+		if s[0] == "hud_full_960":
+			get_window().size = Vector2i(1280, 720)
+			for i in 10:
+				await get_tree().process_frame
+		if s[0] == "hud_full_4x3":
+			get_window().size = Vector2i(1280, 720)
+			for i in 10:
+				await get_tree().process_frame
+			_debug_hud_clear()
 		if pick_screen != null:
 			pick_screen.queue_free()
 			pick_screen = null
@@ -1459,6 +2535,9 @@ func _run_screenshots(_dir: String) -> void:
 		if s[0] == "pad_pick":
 			Inputs.last_device = "keyboard"
 			await _smoke_pad()
+		if s[0] == "controls_page":
+			menu.visible = false
+			await _smoke_hud()
 		if s[0] == "ability_pick":
 			await _smoke_upgrades()
 			Game.loadout = Loadout.new()

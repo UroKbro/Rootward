@@ -139,3 +139,49 @@ static func symlink_point(origin: Vector3, dir: Vector3, wall_dist: float, max_r
 	if wall_dist >= max_reach - 0.01 or wall_dist <= stop_short + 0.5:
 		return null
 	return origin + dir.normalized() * (wall_dist - stop_short)
+
+
+# ------------------------------------------------------------------ SYMLINK / PHASE BLINK / RAIL-STRIKE
+
+## SYMLINK pulls an enemy to you when it is light; heavy ones (big or tanky) pull you to them.
+static func symlink_is_light(hp: int, scale_f: float) -> bool:
+	return hp <= 10 and scale_f < 1.3
+
+
+const BLINK_DIST := 7.0
+const BLINK_MARGIN := 0.8
+
+
+## How far PHASE BLINK goes: up to 7 m, stopping `BLINK_MARGIN` short of a wall at `wall_dist`.
+static func blink_distance(wall_dist: float, max_dist := BLINK_DIST) -> float:
+	return clampf(minf(wall_dist - BLINK_MARGIN, max_dist), 0.0, max_dist)
+
+
+const RAIL_DELAY := 0.8
+const RAIL_RADIUS := 2.5
+const RAIL_DAMAGE := 15
+const RAIL_BOSS_DAMAGE := 25
+const RAIL_TILE_TIME := 3.0
+const RAIL_TILE_TICK := 0.5
+const RAIL_MAX_REACH := 40.0
+
+
+## Flat circle test for the rail pillar and its shock tiles (radius includes the target's own radius).
+static func in_pillar(center: Vector3, p: Vector3, radius := RAIL_RADIUS, target_radius := 0.0) -> bool:
+	return Vector2(p.x - center.x, p.z - center.z).length() <= radius + target_radius
+
+
+## Where the camera ray meets the floor (y = 0) within `reach`; null when aiming at the sky.
+static func floor_point(origin: Vector3, dir: Vector3, reach := RAIL_MAX_REACH) -> Variant:
+	if dir.y >= -0.02:
+		return null
+	var t := -origin.y / dir.y
+	if t <= 0.0 or t > reach:
+		return null
+	var p := origin + dir * t
+	p.y = 0.0
+	return p
+
+
+const STIM_TIME := 6.0
+const STIM_FIRE := 1.5

@@ -4,6 +4,7 @@ extends Control
 
 const NeonPalette := preload("res://scripts/palette.gd")
 const UiKit := preload("res://scripts/ui/ui_kit.gd")
+const Skins := preload("res://scripts/meta/skins.gd")
 
 signal retry_pressed
 signal menu_pressed
@@ -61,6 +62,18 @@ func setup(result: Dictionary) -> void:
 		var v := UiKit.label(r[1], 24, NeonPalette.YELLOW)
 		v.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		grid.add_child(v)
+	# Bits earned = score / 100 (plus the BITS talent), already paid into the profile by Game.end_run.
+	var bk := UiKit.label("BITS EARNED", 24, NeonPalette.VIOLET)
+	grid.add_child(bk)
+	var bits_box := HBoxContainer.new()
+	bits_box.alignment = BoxContainer.ALIGNMENT_END
+	bits_box.add_child(UiKit.bits_chip(int(result.get("bits", int(result.get("score", 0)) / 100)), 24, NeonPalette.MINT))
+	grid.add_child(bits_box)
+	for ach in result.get("unlocked", []):
+		var what: String = Skins.skin_for_achievement(ach)
+		var nl := UiKit.label("UNLOCKED  %s" % (what if what != "" else Skins.ACHIEVEMENTS[ach]["name"]), 24, NeonPalette.YELLOW)
+		nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(nl)
 
 	_first = UiKit.button("PLAY AGAIN" if victory else "RETRY FOLDER", NeonPalette.MINT if victory else NeonPalette.HOT_PINK)
 	_first.pressed.connect(func(): retry_pressed.emit())
